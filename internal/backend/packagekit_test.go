@@ -9,10 +9,9 @@ import (
 )
 
 // TestPackageKitDryRunIsPreviewOnly guards against dnf5 ignoring SIMULATE: a
-// dry run must stay in the early-return preview branch and never touch the
-// system bus or call UpdatePackages. Matching the "Would update" event shape
-// (only the preview branch emits it) proves that; the timeout catches a
-// regression where the real path leaks through and blocks on polkit.
+// dry run must never touch the system bus or call UpdatePackages. Only the
+// preview branch emits "Would update"; the timeout catches the real path
+// leaking through and blocking on polkit.
 func TestPackageKitDryRunIsPreviewOnly(t *testing.T) {
 	sel := []core.Update{
 		{Name: "bash", NewVersion: "5.2.1", Source: "system", Ref: "bash;5.2.1;x86_64;updates", Kind: "package"},

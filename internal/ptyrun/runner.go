@@ -1,6 +1,5 @@
-// Package ptyrun runs a child process under a pseudo-terminal and streams its
-// output. Many CLIs go quiet on a pipe and only emit rich progress/color when
-// stdout is a TTY, so allocating a PTY gets us the real output to parse.
+// Package ptyrun runs a child process under a PTY and streams its output, since
+// many CLIs only emit rich progress when stdout is a TTY.
 package ptyrun
 
 import (
@@ -24,10 +23,8 @@ type Options struct {
 }
 
 // Stream spawns argv under a PTY and returns a channel of output chunks plus an
-// error channel that yields the final result (process exit) exactly once after
-// the chunk channel closes.
-//
-// The child is killed if ctx is cancelled.
+// error channel that yields the exit result exactly once after the chunk
+// channel closes. The child is killed if ctx is cancelled.
 func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-chan error) {
 	chunks := make(chan Chunk, 32)
 	done := make(chan error, 1)
@@ -77,8 +74,7 @@ func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-c
 		return chunks, done
 	}
 
-	// Reader goroutine: pump raw PTY output onto an internal channel so the
-	// coordinator can multiplex it against ctx.
+	// Pump PTY output onto a channel so it can be multiplexed against ctx.
 	raw := make(chan string, 32)
 	go func() {
 		defer close(raw)
@@ -122,8 +118,8 @@ func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-c
 	return chunks, done
 }
 
-// Answer writes a response (e.g. "y\n") to a child blocked on a prompt. The
-// PTY's master file is the same object you'd write to.
+// Answer writes a response (e.g. "y\n") to a child blocked on a prompt via the
+// PTY master.
 func Answer(w *os.File, text string) error {
 	_, err := w.WriteString(text)
 	return err

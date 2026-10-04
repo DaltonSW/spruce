@@ -1,6 +1,4 @@
-// Package config persists spruce's user preferences across runs — the brew
-// ask-mode consent choice and which backends the user has opted out of.
-// Small enough to keep as one file.
+// Package config persists spruce's user preferences across runs.
 package config
 
 import (
@@ -12,12 +10,11 @@ import (
 
 // Config is spruce's persisted user preferences.
 type Config struct {
-	// BrewAutoConfirm means the user chose "don't ask again" when spruce
-	// offered to suppress brew's install/upgrade confirmation prompts.
+	// BrewAutoConfirm means the user chose "don't ask again" for suppressing
+	// brew's confirmation prompts.
 	BrewAutoConfirm bool `json:"brew_auto_confirm"`
-	// IgnoredBackends holds backend names (Backend.Name(), e.g. "npm",
-	// "brew") the user has opted out of. An ignored backend is never
-	// checked and never gets a panel.
+	// IgnoredBackends holds opted-out Backend.Name()s, which are never checked
+	// and never get a panel.
 	IgnoredBackends map[string]bool `json:"ignored_backends,omitempty"`
 }
 

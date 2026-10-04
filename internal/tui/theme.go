@@ -6,22 +6,18 @@ import (
 	"github.com/superstarryeyes/bit/ansifonts"
 )
 
-// palette is every color the UI uses, in one place. These are base-16 ANSI
-// codes (0–15) rather than xterm-256 shades, so the UI rides the user's own
-// terminal theme instead of pinning specific hues. The one exception is the
-// animated "checking" border in gradPalette, which needs hex for colorful.Hex.
+// Every color the UI uses. Base-16 ANSI codes rather than xterm-256 shades, so
+// the UI follows the user's terminal theme; gradPalette needs hex for
+// colorful.Hex.
 const (
 	// ANSI 0-255 codes
-	colAccent = "13" // bright magenta — the single primary accent: titles, panel
-	//                    headers, the ▶ cursor, focused borders, active progress.
-	colDim   = "8"  // bright black (grey) — secondary text and the empty progress track.
-	colHelp  = "8"  // bright black (grey) — the help footer and the done-state border.
-	colGroup = "14" // bright cyan — the footer group labels (Move/Select/Do), a
-	//                    distinct accent that pairs with the magenta keys so the
-	//                    labels read as section headers rather than blending in.
-	colOk  = "10" // bright green — selected, done, finished.
-	colErr = "9"  // bright red — errors and failed state.
-	colPin = "11" // bright yellow — the (pin) badge and the DRY RUN tag.
+	colAccent = "13" // bright magenta: the primary accent
+	colDim    = "8"  // grey: secondary text, empty progress track
+	colHelp   = "8"  // grey: help footer, done-state border
+	colGroup  = "14" // bright cyan: footer group labels
+	colOk     = "10" // bright green
+	colErr    = "9"  // bright red
+	colPin    = "11" // bright yellow: (pin) badge, DRY RUN tag
 
 	// Hex codes
 	dimBorder = "#585858"
@@ -37,10 +33,8 @@ const (
 	colorPinned  = ""
 )
 
-// gradPalette is the cyclic color loop the loading border sweeps through: a
-// dim base dominates so the bright blue/purple/pink accents read as a small,
-// compact "comet" instead of blending into a uniform glow.
-// mustHex panics only on a bad literal.
+// gradPalette is the loading border's cyclic color loop. A dim base dominates
+// so the accents read as a compact "comet" rather than a uniform glow.
 var gradPalette = []colorful.Color{
 	mustHex(dimBorder),
 	mustHex(dimBorder),
@@ -49,9 +43,9 @@ var gradPalette = []colorful.Color{
 	mustHex(dimBorder),
 	mustHex(dimBorder),
 	mustHex(dimBorder),
-	mustHex(gradientPrimary),   // cyan-blue
-	mustHex(gradientMiddle),    // purple
-	mustHex(gradientSecondary), // pink
+	mustHex(gradientPrimary),
+	mustHex(gradientMiddle),
+	mustHex(gradientSecondary),
 	mustHex(dimBorder),
 }
 
@@ -64,19 +58,15 @@ func mustHex(s string) colorful.Color {
 }
 
 var (
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
-	groupStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
-	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
-	pinStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colPin))
-	okStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colOk))
-	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colErr))
-	cursorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(colAccent)).Bold(true)
-	helpStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color(colHelp))
-	// helpKeyStyle styles the footer keycaps: bold accent so the actionable keys
-	// pop, while the action labels (dimStyle) and separators (helpStyle) recede.
-	helpKeyStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
-	// helpGroupStyle labels the footer groups: bold cyan so each row reads as a
-	// section header down the left edge, distinct from the magenta keys.
+	titleStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
+	groupStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
+	dimStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
+	pinStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color(colPin))
+	okStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color(colOk))
+	errStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color(colErr))
+	cursorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colAccent)).Bold(true)
+	helpStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(colHelp))
+	helpKeyStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
 	helpGroupStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colGroup))
 )
 

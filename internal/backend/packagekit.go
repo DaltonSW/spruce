@@ -10,9 +10,8 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 )
 
-// PackageKit drives the system package manager (dnf/apt/zypper/...) through the
-// PackageKit daemon over D-Bus. This gives us structured progress signals and
-// polkit-handled authentication — no sudo, no output parsing.
+// PackageKit drives the system package manager through the PackageKit daemon
+// over D-Bus: structured progress and polkit auth, no sudo or output parsing.
 type PackageKit struct{}
 
 const (
@@ -90,10 +89,9 @@ func runTransaction(
 		dbus.WithMatchInterface(pkTxIface),
 	)
 
-	// Also receive D-Bus property changes on this transaction: the Status
-	// property carries the live phase (DEP_RESOLVE, DOWNLOAD, INSTALL, ...),
-	// which is the only signal during dnf5's long silent depsolve. Best-effort —
-	// status labels are cosmetic, so a failure here must not fail the upgrade.
+	// The Status property carries the live phase, the only signal during
+	// dnf5's long silent depsolve. Best-effort: labels are cosmetic, so a
+	// failure here must not fail the upgrade.
 	if err := conn.AddMatchSignalContext(ctx,
 		dbus.WithMatchObjectPath(tpath),
 		dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
@@ -172,10 +170,9 @@ func (PackageKit) Check(ctx context.Context) ([]core.Update, error) {
 		return nil, err
 	}
 
-	// GetUpdates only reports the candidate (new) version. Resolve the installed
-	// versions in a second transaction on the same warm daemon and join them on.
-	// Best-effort: if it fails we simply leave CurrentVersion empty rather than
-	// failing the whole check.
+	// GetUpdates only reports the candidate version; resolve installed versions
+	// in a second transaction. Best-effort: on failure CurrentVersion stays
+	// empty.
 	if len(ups) > 0 {
 		names := make([]string, len(ups))
 		for i, u := range ups {
@@ -187,8 +184,7 @@ func (PackageKit) Check(ctx context.Context) ([]core.Update, error) {
 			}
 		}
 
-		// Join on each update's download size via GetDetails. Best-effort: on any
-		// error sizes simply stay unknown (0) and the UI omits them.
+		// Best-effort: on error sizes stay unknown (0).
 		ids := make([]string, len(ups))
 		for i, u := range ups {
 			ids[i] = u.Ref
@@ -229,11 +225,10 @@ func resolveSizes(ctx context.Context, conn *dbus.Conn, ids []string) map[string
 	return sizes
 }
 
-// parseDetails pulls a package_id and its download size from a PackageKit
-// Details signal, handling both the modern a{sv} dict form (dnf5) and the older
-// positional form (id, license, group, detail, url, size). It prefers the
-// download size; for an already-cached update that is 0 and we leave it unknown
-// rather than substituting the (much larger) installed size.
+// parseDetails pulls a package_id and download size from a Details signal,
+// handling both the a{sv} dict form (dnf5) and the older positional form (id,
+// license, group, detail, url, size). A cached update's download size is 0 and
+// stays unknown rather than falling back to the much larger installed size.
 func parseDetails(body []any) (id string, size int64, ok bool) {
 	if len(body) == 1 {
 		m, isMap := body[0].(map[string]dbus.Variant)
@@ -331,8 +326,8 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 			return
 		}
 
-		// A real upgrade: polkit prompts here. (Dry runs returned above and never
-		// reach this mutating call.)
+		// Polkit prompts here. Dry runs returned above and never reach this
+		// mutating call.
 		track := newPkApply(plan.Selected, func(ev core.ProgressEvent) { events <- ev })
 		err = runTransaction(ctx, conn, tpath,
 			pkTxIface+".UpdatePackages", []any{pkFlagOnlyTrusted, ids}, track.signal)
@@ -345,10 +340,9 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 	return events, nil
 }
 
-// pkStatusLabel maps a PkStatusEnum (the transaction's Status property, a
-// sequential enum) to a short lowercase phase label. Returns "" for statuses
-// not worth surfacing (UNKNOWN/RUNNING/FINISHED/...), so the UI keeps its prior
-// label. These are the phases dnf5 moves through during a system update.
+// pkStatusLabel maps a PkStatusEnum (sequential, not a bitfield) to a phase
+// label, or "" for statuses not worth surfacing so the UI keeps its prior
+// label.
 func pkStatusLabel(status uint64) string {
 	switch status {
 	case 1, 30: // WAIT, WAITING_FOR_LOCK
@@ -398,9 +392,8 @@ func parsePackageID(id string) (name, version string) {
 	return
 }
 
-// pkgKey is the "name;arch" portion of a package_id. It is stable across a
-// package's installed and candidate versions, so it joins an update to its
-// installed counterpart even on multilib systems where one name spans arches.
+// pkgKey is the "name;arch" portion of a package_id, stable across installed
+// and candidate versions even on multilib systems.
 func pkgKey(id string) string {
 	parts := strings.Split(id, ";")
 	name, arch := "", ""

@@ -127,8 +127,8 @@ type flatpakInstall struct {
 	commit  string
 }
 
-// flatpakInstalledVersions returns installed app versions keyed by application
-// id. Returns nil on error; lookups against a nil map yield the zero value.
+// flatpakInstalledVersions returns installed versions keyed by application id,
+// or nil on error.
 func flatpakInstalledVersions(ctx context.Context) map[string]flatpakInstall {
 	// No --app filter: the updates list includes runtimes, so we need their
 	// installed versions too.

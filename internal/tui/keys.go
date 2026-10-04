@@ -2,10 +2,9 @@ package tui
 
 import "charm.land/bubbles/v2/key"
 
-// keyMap is the single source of truth for keybindings: the Update handlers match
-// against these, and the footer help (help.Model) is rendered from the same
-// bindings, so the two can't drift apart. Bindings that aren't shown in any footer
-// carry no WithHelp; they exist only for matching.
+// keyMap is the single source of truth for keybindings: handlers match against
+// these and the footer renders from them, so the two can't drift. Bindings
+// without WithHelp exist only for matching.
 type keyMap struct {
 	Up           key.Binding
 	Down         key.Binding
@@ -39,15 +38,13 @@ type keyMap struct {
 	Manage       key.Binding
 }
 
-// defaultKeys mirrors the bindings (and footer wording) the TUI used when these
-// were hand-written switch statements and literal help strings.
 func defaultKeys() keyMap {
 	return keyMap{
 		// Up carries the "move" label for the footer; Down is match-only.
 		Up:   key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/↓", "move")),
 		Down: key.NewBinding(key.WithKeys("down", "j")),
-		// Page/Home/End move within the focused panel. PageUp/Home carry the paired
-		// footer label (like Up/Right above); their partners are match-only.
+		// PageUp/Home carry the paired footer label; their partners are
+		// match-only.
 		PageUp:   key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup/pgdn", "page")),
 		PageDown: key.NewBinding(key.WithKeys("pgdown", "ctrl+d")),
 		Home:     key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g/G", "top/bottom")),
@@ -57,7 +54,6 @@ func defaultKeys() keyMap {
 		Right:    key.NewBinding(key.WithKeys("right", "l"), key.WithHelp("←/→/tab", "panel")),
 		Tab:      key.NewBinding(key.WithKeys("tab")),
 		ShiftTab: key.NewBinding(key.WithKeys("shift+tab")),
-		// Jump straight to a panel by its number badge (1–9).
 		Jump: key.NewBinding(
 			key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9"),
 			key.WithHelp("1–9", "jump"),
@@ -87,19 +83,14 @@ func defaultKeys() keyMap {
 	}
 }
 
-// Footer help, one slice per state — only the bindings that should appear, in
-// display order. help.Model renders each as "<key> <desc>" joined by " · ".
-
 // helpGroup is one labeled cluster of bindings in a multi-row footer.
 type helpGroup struct {
 	label    string
 	bindings []key.Binding
 }
 
-// selectingHelp is rendered across three labeled footer rows so every binding
-// stays visible without overflowing an ~100-col terminal: movement, then
-// selection, then actions. The view (helpGroups) prints each row with its label
-// aligned in a left-hand column so the grouping reads at a glance.
+// selectingHelp spans three labeled rows so every binding stays visible
+// without overflowing an ~100-col terminal.
 func (k keyMap) selectingHelp() []helpGroup {
 	return []helpGroup{
 		{"Move", []key.Binding{k.Up, k.Right, k.Jump, k.PageUp, k.Home}},

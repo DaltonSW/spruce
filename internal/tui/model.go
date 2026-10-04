@@ -39,28 +39,28 @@ type row struct {
 // srcState tracks live progress for one backend during Applying.
 type srcState struct {
 	phase       string
-	status      string // transaction-wide phase label (EventStatus), e.g. "resolving dependencies…"
+	status      string // transaction-wide phase label (EventStatus)
 	item        string
 	done        int
 	fraction    float64            // 0–1 progress for the current item, if reported
-	pkgFrac     map[string]float64 // monotonic per-package progress (0–1), keyed by name
-	failed      bool               // a fatal, backend-wide error (no specific item) — see EventError handling
+	pkgFrac     map[string]float64 // monotonic per-package progress, by name
+	failed      bool               // fatal, backend-wide error (no specific item)
 	finished    bool
 	errText     string
-	failedItems map[string]bool // items that individually errored out; the backend kept going past them
-	seen        map[string]bool // package names that have been the active item at least once
+	failedItems map[string]bool // items that errored while the backend kept going
+	seen        map[string]bool // names that have been the active item
 	doneItems   map[string]bool // items a backend named in EventItemDone
 
 	// Staged backends (PackageKit) fetch everything before installing anything.
 	stage      core.Stage
-	dlFrac     map[string]float64 // download-stage progress, keyed by name; nil if never staged
+	dlFrac     map[string]float64 // download-stage progress by name; nil if never staged
 	overall    float64            // whole-transaction progress from EventOverall
 	hasOverall bool
 	remaining  time.Duration // backend's own time-left estimate; 0 = unknown
-	logs       []string      // tail of this backend's raw output, shown in its panel
+	logs       []string      // tail of this backend's raw output
 
-	started    time.Time // first event seen for this backend (apply start)
-	finishedAt time.Time // when EventDone arrived, to freeze the elapsed timer
+	started    time.Time
+	finishedAt time.Time // freezes the elapsed timer
 }
 
 // elapsed is how long this backend has been (or was) applying. Zero before the
@@ -75,9 +75,9 @@ func (st *srcState) elapsed() time.Duration {
 	return time.Since(st.started)
 }
 
-// markSeen records that a package name has been (or is) the active item, so the
-// apply view can mark it done once a later package takes over — important for
-// backends (PackageKit) that run one transaction and never emit EventItemDone.
+// markSeen records that name has been the active item, so the apply view can
+// mark it done once a later package takes over — needed for PackageKit, which
+// never emits EventItemDone.
 func (st *srcState) markSeen(name string) {
 	if name == "" {
 		return
@@ -108,9 +108,8 @@ func (st *srcState) appendLog(line string) {
 	}
 }
 
-// logEntry is one line in the cross-backend activity log. isError marks a
-// line that came from EventError, so the log can be filtered to failures only
-// without guessing from the rendered "✗ " prefix.
+// logEntry is one line in the activity log. isError marks EventError lines so
+// the failures-only filter needn't guess from the rendered "✗ " prefix.
 type logEntry struct {
 	source  string
 	text    string
@@ -126,88 +125,77 @@ type Model struct {
 	width, height int
 
 	keys    keyMap
-	spinner spinner.Model // braille activity spinner (bubbles)
+	spinner spinner.Model
 
 	// Discovery results, keyed for Apply routing.
 	byName map[string]core.Backend
 	errs   map[string]string // backend name -> Check error
 
-	// Selecting. Each backend ("source") is rendered as its own always-visible
-	// panel; navigation is panel-local so a 200-package System list can't bury
-	// the smaller backends.
+	// Selecting. Each backend ("source") gets its own always-visible panel.
 	rows       []row
-	discovered []string        // detected, non-ignored backends, in Available() order; gets a panel even while still checking or empty
-	checking   map[string]bool // backends whose Check() hasn't returned yet (panel shows a spinner)
+	discovered []string        // detected, non-ignored backends, in Available() order
+	checking   map[string]bool // backends whose Check() hasn't returned yet
 	checkCh    <-chan checkResult
 	selected   map[string]bool // keyed by Update.ID()
 	focus      int             // index into panels()
 
-	// allNames is every detected backend (ignored or not), in Available()
-	// order — drives the manage-backends screen. manageCursor indexes into it.
+	// allNames is every detected backend, ignored or not, for the
+	// manage-backends screen. manageCursor indexes into it.
 	allNames     []string
 	manageCursor int
 
-	// installTarget is the single package to install when in stateConfirmInstall
-	// (the (i) flow). Independent of the m.selected multi-selection.
+	// installTarget is the single package for stateConfirmInstall, independent
+	// of m.selected.
 	installTarget *row
 
-	// cfg holds persisted user preferences (currently just brew ask-mode
-	// consent), loaded once at startup.
 	cfg config.Config
-	// brewSkipAsk is session-only consent to suppress brew's ask-mode
-	// confirmation prompts, set by either dialog choice so brew-involving
-	// applies later in the same run don't ask again.
+	// brewSkipAsk is session-only consent to suppress brew's ask-mode prompts,
+	// so later applies in the same run don't ask again.
 	brewSkipAsk bool
 	// brewAskReturn is the state stateBrewAsk falls back to on cancel.
 	brewAskReturn state
 
-	// One table per backend owns that panel's cursor + scroll; spruce keeps
-	// selection (m.selected) and styling external. Pointers, so all value-copies
-	// of Model share the same table state.
+	// One table per backend owns that panel's cursor + scroll. Pointers, so
+	// all value-copies of Model share table state.
 	tables map[string]*table.Model
 
 	// Reviewing / ConfirmInstall
 	// plans holds the resolved Plan per backend for the current confirm screen,
-	// reused as the input to Apply so each backend is planned once. planning is
-	// true while resolvePlansCmd is in flight (the modal shows a spinner).
+	// reused as Apply's input so each backend is planned once. planning is true
+	// while resolvePlansCmd is in flight.
 	plans    map[string]core.Plan
 	planning bool
-	// planCache memoizes resolved single-package plans (keyed by Update.ID()) so
-	// re-opening a package's install-one modal skips the brew dry-run. Cleared on
-	// restartChecks so versions can't go stale across runs.
+	// planCache memoizes single-package plans by Update.ID() so re-opening an
+	// install-one modal skips the brew dry-run. Cleared on restartChecks so
+	// versions can't go stale.
 	planCache map[string]core.Plan
 
 	// Applying
 	applyCh  <-chan core.ProgressEvent
 	progress map[string]*srcState
-	// applying is the exact selection handed to this apply run, grouped by
-	// backend — read by the apply view instead of m.selected so a
-	// single-package install shows only that package.
+	// applying is the exact selection handed to this apply run, read instead
+	// of m.selected so a single-package install shows only that package.
 	applying map[string][]core.Update
 
-	// globalLog is the chronological, cross-backend activity log shown below
-	// the per-backend panels during Applying/Done. logScroll is how many lines
-	// it's scrolled up from the newest entry; 0 means pinned to the tail.
-	// logFailuresOnly toggles the log (keys.LogFilter) between every message
-	// and just the ones that came from EventError.
+	// globalLog is the cross-backend activity log for Applying/Done. logScroll
+	// is lines scrolled up from the newest entry (0 = pinned to the tail).
+	// logFailuresOnly limits it to EventError lines.
 	globalLog       []logEntry
 	logScroll       int
 	logFailuresOnly bool
 
 	// Flags from the CLI.
-	autoYes bool   // -y: skip the gates and apply the default selection at once
-	demo    bool   // --demo: use fake backends, no real system access
-	dryRun  bool   // --dry-run: simulate the apply, mutating nothing
-	version string // build-time version stamp; "dev" skips the update check
+	autoYes bool // -y
+	demo    bool // --demo
+	dryRun  bool // --dry-run
+	version string
 
-	// updateVer is the result of the launch-time GitHub release check. nil
-	// until the check returns; when Available is true, the header renders a
-	// one-line notice below the banner.
+	// updateVer is the launch-time release check result; nil until it returns.
 	updateVer *versionResult
 
-	tick     int  // monotonic 30fps counter driving the gradient border phase
-	ticking  bool // whether the gradient tick loop is currently running
-	spinning bool // whether the braille spinner's tick loop is currently running
+	tick     int  // 30fps counter driving the gradient border phase
+	ticking  bool // gradient tick loop is running
+	spinning bool // spinner tick loop is running
 }
 
 // Options carries the CLI flags that shape a run.
@@ -215,12 +203,10 @@ type Options struct {
 	AutoYes bool
 	Demo    bool
 	DryRun  bool
-	// Version is the build-time version stamp ("dev" for a local build). When
-	// non-"dev", the TUI checks GitHub for a newer release on launch and shows
-	// an "update available" notice below the banner if one exists.
+	// Version is the build-time version stamp, checked against GitHub's latest
+	// release on launch.
 	Version string
-	// Config carries persisted user preferences loaded at startup; the zero
-	// value (no preferences saved yet) is fine.
+	// Config is the persisted preferences; the zero value is fine.
 	Config config.Config
 }
 
@@ -250,8 +236,8 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
 		dryRun:    opts.DryRun,
 		version:   opts.Version,
 		cfg:       opts.Config,
-		ticking:   true, // Init starts the gradient tick loop
-		spinning:  true, // Init starts the spinner tick loop
+		ticking:   true, // Init starts both tick loops
+		spinning:  true,
 	}
 }
 
@@ -287,7 +273,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case spinner.TickMsg:
 		if !m.animating() {
-			m.spinning = false // let the spinner loop die while idle
+			m.spinning = false
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -330,10 +316,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// onPlansResolved stores the resolved plans for the confirm screens and derives
-// the apply selection from them. If the user already committed to apply (the -y
-// fast path, or Apply pressed before planning finished), it launches the apply
-// now that plans are in hand.
+// onPlansResolved stores the resolved plans and derives the apply selection.
+// If the user already committed to apply (-y, or Apply pressed before planning
+// finished), it launches the apply now.
 func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	m.plans = msg.plans
 	m.planning = false
@@ -341,8 +326,8 @@ func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	m.applying = map[string][]core.Update{}
 	for name, p := range m.plans {
 		m.applying[name] = p.Selected
-		// Cache single-package plans so re-opening that package's install-one
-		// modal is instant (its brew dry-run won't re-run). Keyed by Update.ID().
+		// Cache single-package plans so re-opening that install-one modal skips
+		// the brew dry-run.
 		if len(p.Selected) == 1 {
 			m.planCache[p.Selected[0].ID()] = p
 		}
@@ -354,9 +339,8 @@ func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// beginApply is the single choke point every "apply" key press runs through
-// (Reviewing and ConfirmInstall both call it). It gates on brew's ask-mode
-// consent before handing off to startApply.
+// beginApply is the single choke point for every apply key press. It gates on
+// brew's ask-mode consent before handing off to startApply.
 func (m Model) beginApply() (tea.Model, tea.Cmd) {
 	if m.needsBrewAsk() {
 		m.brewAskReturn = m.state
@@ -367,8 +351,8 @@ func (m Model) beginApply() (tea.Model, tea.Cmd) {
 }
 
 // needsBrewAsk reports whether the pending selection includes brew and the
-// user hasn't already consented (this run, or permanently via config) to let
-// spruce suppress brew's ask-mode install/upgrade confirmation prompts.
+// user hasn't consented (this run or via config) to suppress its ask-mode
+// prompts.
 func (m Model) needsBrewAsk() bool {
 	if m.demo || m.dryRun || m.autoYes || m.brewSkipAsk || m.cfg.BrewAutoConfirm {
 		return false
@@ -380,12 +364,10 @@ func (m Model) needsBrewAsk() bool {
 }
 
 // startApply transitions into Applying. When plans are still resolving it
-// parks in Applying and lets onPlansResolved launch the run; otherwise it
-// starts immediately from the already-resolved plans. Stamps brew's plan with
-// the user's ask-mode consent, if any was given, just before launching.
+// parks there and lets onPlansResolved launch the run.
 //
 // m.applying is seeded here (not left for onPlansResolved) so the screen
-// doesn't briefly show "Nothing to apply." while plans are still resolving.
+// doesn't briefly show "Nothing to apply." while plans resolve.
 func (m Model) startApply() (tea.Model, tea.Cmd) {
 	m.applying = m.pendingApplySelection()
 	m.state = stateApplying
@@ -399,9 +381,7 @@ func (m Model) startApply() (tea.Model, tea.Cmd) {
 }
 
 // pendingApplySelection mirrors the selection startPlanning was called with
-// for the current screen (Reviewing's full selection, or ConfirmInstall's
-// single package with Pinned cleared) so it can be reused once Apply is
-// pressed, before the resolved Plan is back.
+// for the current screen, for use before the resolved Plan is back.
 func (m Model) pendingApplySelection() map[string][]core.Update {
 	if m.installTarget != nil {
 		u := m.installTarget.update
@@ -411,9 +391,8 @@ func (m Model) pendingApplySelection() map[string][]core.Update {
 	return m.selectionByBackend()
 }
 
-// stampBrewConsent records onto the resolved brew plan (a no-op if one isn't
-// resolved yet — onPlansResolved calls this again once it is) whether spruce
-// may suppress brew's ask-mode prompts.
+// stampBrewConsent records on the brew plan whether spruce may suppress its
+// ask-mode prompts. A no-op until resolved; onPlansResolved calls it again.
 func (m *Model) stampBrewConsent() {
 	p, ok := m.plans["brew"]
 	if !ok {
@@ -423,11 +402,9 @@ func (m *Model) stampBrewConsent() {
 	m.plans["brew"] = p
 }
 
-// seedApplyProgress marks the apply start time for every backend about to run, so
-// the panel's elapsed timer counts the full wall-clock — including a backend's
-// silent prep phase (dnf5's metadata/depsolve can run many seconds before it
-// emits its first progress signal) — rather than starting only at the first
-// event. applyEvent won't reset an already-started clock, so the count is stable.
+// seedApplyProgress stamps every backend's start time now, so the elapsed
+// timer includes silent prep (dnf5's depsolve can run many seconds before its
+// first event). applyEvent won't reset an already-started clock.
 func (m *Model) seedApplyProgress() {
 	for name, p := range m.plans {
 		if len(p.Selected) == 0 {
@@ -470,17 +447,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// keyLog scrolls the cross-backend activity log and toggles its filter — the
-// only interactive content the Applying/Done screens have besides
-// Cancel/More/QuitDone. logScroll counts lines scrolled up from the newest
-// (visible) entry; Up/PageUp/Home move toward older lines, Down/PageDown/End
-// back toward the tail.
+// keyLog scrolls the activity log and toggles its filter.
 func (m Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.LogFilter) {
 		m.logFailuresOnly = !m.logFailuresOnly
-		// The filtered list is a different length and the old offset was
-		// counted against the other one; pinning to the tail avoids scrolling
-		// to an unrelated (or out-of-range) spot in the new view.
+		// The old offset was counted against the other list; re-pin to the tail.
 		m.logScroll = 0
 		return m, nil
 	}
@@ -503,25 +474,20 @@ func (m Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// logVisibleHeight is logPanelContentHeight (view.go) floored at 0 for scroll
-// math — that method returns -1 when the log panel isn't shown at all (no
-// leftover room below the panel grid), which would otherwise throw off the
-// clamp arithmetic below.
+// logVisibleHeight is logPanelContentHeight floored at 0 (it's -1 when the log
+// isn't shown) for scroll math.
 func (m Model) logVisibleHeight() int {
 	return max(m.logPanelContentHeight(), 0)
 }
 
-// logScrollMax is the furthest logScroll can go: enough to bring the oldest
-// visible entry to the top of the panel, floored at 0 so a short log can't
-// scroll. Counted against visibleLog, not globalLog, so the filter (see
-// logFailuresOnly) doesn't let the log scroll past entries it isn't showing.
+// logScrollMax is the furthest logScroll can go, counted against visibleLog so
+// the filter can't scroll past entries it isn't showing.
 func (m Model) logScrollMax() int {
 	return max(len(m.visibleLog())-m.logVisibleHeight(), 0)
 }
 
-// restartChecks returns from the Done screen to a fresh Selecting list, re-running
-// Check across every discovered backend so the just-applied updates drop off and
-// the user sees what's still available to update.
+// restartChecks returns from the Done screen to a fresh Selecting list,
+// re-running Check on every discovered backend.
 func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	backends := make([]core.Backend, 0, len(m.discovered))
 	for _, name := range m.discovered {
@@ -531,7 +497,6 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Drop the previous run's results so nothing stale lingers; checks repopulate.
 	m.rows = nil
 	m.selected = map[string]bool{}
 	m.errs = map[string]string{}
@@ -544,7 +509,7 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	m.focus = 0
 	m.globalLog = nil
 	m.logScroll = 0
-	m.tables = map[string]*table.Model{} // fresh tables: cursor/scroll start at top
+	m.tables = map[string]*table.Model{}
 	m.syncAllPanels()
 
 	m.state = stateSelecting
@@ -554,16 +519,12 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(startCheckCmd(m.ctx, backends), m.ensureTick())
 }
 
-// returnToUpdates is the fast return from the Done screen: it reuses the cached
-// rows instead of re-running Check on every backend. It prunes only the
-// packages a backend applied cleanly; a failed backend keeps its items so the
-// user can retry. Genuinely-fresh data is one Rescan (ctrl+r) away.
+// returnToUpdates is the fast return from the Done screen: it reuses cached
+// rows instead of re-running Check, pruning only cleanly applied packages so
+// failures can be retried.
 func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
-	// Only packages that actually applied cleanly count as "applied": skip a
-	// backend entirely on a fatal, backend-wide error (st.failed — nothing in
-	// it ran), but within an otherwise-finished backend keep only the specific
-	// items that individually errored out, so a partial flatpak/npm/etc. run
-	// doesn't re-offer packages that already succeeded.
+	// A backend-wide failure (st.failed) means nothing ran, so keep all its
+	// items; otherwise keep only the items that individually errored.
 	remove := map[string]bool{}
 	for name, ups := range m.applying {
 		st := m.progress[name]
@@ -592,8 +553,7 @@ func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 		m.rows = kept
 	}
 
-	// Reset only the per-apply-run state; keep discovery (byName/discovered/errs)
-	// and the surviving selection intact.
+	// Reset only per-apply-run state; keep discovery and the surviving selection.
 	m.progress = map[string]*srcState{}
 	m.applying = nil
 	m.plans = nil
@@ -655,8 +615,8 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setFocus((m.focus - 1 + n) % n)
 		}
 	case key.Matches(msg, m.keys.Jump):
-		// Pressing a panel's number badge focuses it directly. Bindings don't
-		// report which key matched, so parse the digit from the keypress.
+		// Number badges focus a panel. Bindings don't report which key
+		// matched, so parse the digit.
 		if d, err := strconv.Atoi(msg.String()); err == nil && d >= 1 && d <= len(m.panels()) {
 			m.setFocus(d - 1)
 		}
@@ -678,8 +638,7 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.startPlanning(m.selectionByBackend())
 		}
 	case key.Matches(msg, m.keys.InstallPanel):
-		// Equivalent to N (clear everything) then a (select all in the
-		// focused panel) then Enter (review) in one keystroke.
+		// N, then a, then Enter in one keystroke.
 		m.setAll(false)
 		m.setAllInSource(m.focusedSource(), true)
 		if m.anySelected() {
@@ -701,10 +660,8 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// startPlanning resolves the Plan for the given selection. A fully-cached
-// selection (the common case once an install-one modal has been opened before)
-// is served instantly with no spinner; otherwise it marks the confirm screen
-// busy and resolves in the background until plansResolvedMsg lands.
+// startPlanning resolves the Plan for sel: instantly when fully cached,
+// otherwise in the background until plansResolvedMsg lands.
 func (m Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd) {
 	if plans, ok := m.cachedPlans(sel); ok {
 		m.plans = plans
@@ -716,10 +673,8 @@ func (m Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd) 
 	return m, tea.Batch(resolvePlansCmd(m.ctx, sel, m.byName), m.ensureTick())
 }
 
-// cachedPlans returns the cached Plans for a selection, succeeding only when
-// every backend's selection is a single package whose plan is already cached.
-// This targets the install-one modal (one package, one backend); multi-package
-// review selections miss and resolve fresh.
+// cachedPlans returns cached Plans for sel, succeeding only when every
+// backend's selection is a single cached package (the install-one modal).
 func (m Model) cachedPlans(sel map[string][]core.Update) (map[string]core.Plan, bool) {
 	out := make(map[string]core.Plan, len(sel))
 	for name, ups := range sel {
@@ -738,9 +693,8 @@ func (m Model) cachedPlans(sel map[string][]core.Update) (map[string]core.Plan, 
 	return out, true
 }
 
-// moveInPanel applies a movement to the focused panel's table, then resyncs that
-// panel so the ▶ cursor marker follows. Navigation is panel-local: the cursor
-// never leaves the focused panel (use Tab / ←→ to switch panels).
+// moveInPanel applies a movement to the focused panel's table and resyncs it
+// so the cursor marker follows. The cursor never leaves the focused panel.
 func (m *Model) moveInPanel(move func(*table.Model)) {
 	src := m.focusedSource()
 	if src == "" {
@@ -750,8 +704,7 @@ func (m *Model) moveInPanel(move func(*table.Model)) {
 	m.syncTable(src)
 }
 
-// setFocus moves the panel focus, resyncing the panels that gained and lost it so
-// the ▶ marker and border highlight track the change.
+// setFocus moves the panel focus, resyncing the panels that gained and lost it.
 func (m *Model) setFocus(i int) {
 	old := m.focusedSource()
 	m.focus = i
@@ -774,8 +727,7 @@ func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// keyConfirmInstall handles the (i) single-package confirmation modal: apply just
-// the hovered package via its backend, or cancel back to Selecting.
+// keyConfirmInstall handles the single-package confirmation modal.
 func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
@@ -784,10 +736,8 @@ func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
 	case key.Matches(msg, m.keys.Apply):
-		// installTarget stays set until startApply actually commits to
-		// Applying (it's cleared there) — needsBrewAsk reads it, and if
-		// beginApply routes through stateBrewAsk first, Back needs it intact
-		// to re-render this modal.
+		// installTarget stays set until startApply clears it: needsBrewAsk
+		// reads it, and Back from stateBrewAsk needs it to re-render this modal.
 		return m.beginApply()
 	case key.Matches(msg, m.keys.Quit):
 		m.cancel()
@@ -796,9 +746,7 @@ func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// keyBrewAsk handles the brew ask-mode consent dialog: apply once, apply and
-// remember the choice for future runs, or cancel back to where Apply was
-// pressed from.
+// keyBrewAsk handles the brew ask-mode consent dialog.
 func (m Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
@@ -818,8 +766,7 @@ func (m Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// keyManageBackends handles the manage-backends screen: move the cursor,
-// toggle the highlighted backend's ignored state, or back out to Selecting.
+// keyManageBackends handles the manage-backends screen.
 func (m Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
@@ -844,10 +791,9 @@ func (m Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ensureTick restarts the animation loops (gradient border + braille spinner) if
-// they aren't already running — each loop halts itself when nothing is animating,
-// so this is called whenever we re-enter an animating state (e.g. starting an
-// apply). The per-loop guards stop us stacking two loops (double-speed animation).
+// ensureTick restarts the animation loops, which halt themselves when idle.
+// Call on re-entering an animating state. The per-loop guards prevent stacking
+// two loops (double-speed animation).
 func (m *Model) ensureTick() tea.Cmd {
 	var cmds []tea.Cmd
 	if !m.ticking {
@@ -861,11 +807,9 @@ func (m *Model) ensureTick() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// onAvailable records every detected backend and shows their panels right away
-// (each as a spinner), then kicks off the streaming Check across all of them.
-// Backends the user has ignored (m.cfg.IgnoredBackends) are still recorded in
-// m.allNames/m.byName for the manage-backends screen, but never get a panel
-// or a Check.
+// onAvailable shows every detected backend's panel right away, then starts the
+// streaming Check. Ignored backends are recorded for the manage-backends
+// screen but get no panel or Check.
 func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 	toCheck := make([]core.Backend, 0, len(msg.backends))
 	for _, b := range msg.backends {
@@ -881,15 +825,14 @@ func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 	}
 	m.state = stateSelecting
 	if len(toCheck) == 0 {
-		return *m, nil // nothing to check (either nothing detected, or all ignored)
+		return *m, nil
 	}
 	return *m, tea.Batch(startCheckCmd(m.ctx, toCheck), m.ensureTick())
 }
 
-// toggleIgnored flips whether name is ignored, persists the choice (skipped
-// in --demo, which has no config to save), and updates the live session:
-// ignoring drops the backend's panel and any in-flight/queued Check right
-// away; un-ignoring restores the panel and (re)runs Check for it.
+// toggleIgnored flips whether name is ignored, persists it (except in --demo),
+// and applies it live: dropping the panel and any pending Check, or restoring
+// the panel and re-running Check.
 func (m *Model) toggleIgnored(name string) tea.Cmd {
 	if name == "" {
 		return nil
@@ -936,8 +879,7 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 	return saveConfigCmd(m.cfg)
 }
 
-// onChecked folds one backend's Check result into the model as it arrives, so
-// its panel fills in (or shows an error) without waiting for the others.
+// onChecked folds one backend's Check result in as it arrives.
 func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	r := msg.result
 	name := r.Backend.Name()
@@ -955,13 +897,12 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	return *m, waitForCheck(m.checkCh)
 }
 
-// onCheckDone fires once every backend has reported. For -y this is where we
-// finally have the full selection and can apply it.
+// onCheckDone fires once every backend has reported; -y applies from here.
 func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
 	m.checkCh = nil
 	if m.autoYes && m.anySelected() {
-		// Resolve plans first (onPlansResolved launches the apply); this parks in
-		// Applying so the spinner shows while brew's dry-run preview runs.
+		// Park in Applying so the spinner shows while plans resolve;
+		// onPlansResolved launches the apply.
 		m.planning = true
 		m.state = stateApplying
 		return *m, tea.Batch(resolvePlansCmd(m.ctx, m.selectionByBackend(), m.byName), m.ensureTick())
@@ -978,7 +919,7 @@ func (m *Model) toggleCurrent() {
 	}
 	id := r.update.ID()
 	m.selected[id] = !m.selected[id]
-	m.syncTable(m.focusedSource()) // refresh the checkbox cell
+	m.syncTable(m.focusedSource())
 }
 
 // currentRow returns the row under the cursor in the focused panel.
@@ -1006,12 +947,11 @@ func (m *Model) setAll(v bool) {
 		m.selected[r.update.ID()] = v
 	}
 	for _, s := range m.panelSources() {
-		m.syncTable(s) // refresh every checkbox cell
+		m.syncTable(s)
 	}
 }
 
-// setAllInSource selects (or clears) every non-pinned update in a single
-// backend's panel, leaving the other managers' selections untouched.
+// setAllInSource selects (or clears) every non-pinned update in src only.
 func (m *Model) setAllInSource(src string, v bool) {
 	if src == "" {
 		return
@@ -1022,7 +962,7 @@ func (m *Model) setAllInSource(src string, v bool) {
 		}
 		m.selected[r.update.ID()] = v
 	}
-	m.syncTable(src) // refresh this panel's checkbox cells
+	m.syncTable(src)
 }
 
 func (m Model) anySelected() bool {
@@ -1101,10 +1041,9 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 		st.hasOverall = true
 		st.remaining = ev.Remaining
 	case core.EventError:
-		// An error tied to one item (flatpak/npm/etc. keep applying the rest of
-		// the selection after a single package fails) marks just that row failed.
-		// A backend-wide error (no item — e.g. npm's root-owned-prefix bail, or
-		// snapd never returning a change id) takes over the whole panel instead.
+		// An item error marks just that row failed (the backend keeps going); a
+		// backend-wide error (no item, e.g. npm's root-owned-prefix bail) fails
+		// the whole panel.
 		if ev.Item != "" {
 			if st.failedItems == nil {
 				st.failedItems = map[string]bool{}
@@ -1117,8 +1056,8 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 		st.appendLog("✗ " + ev.Text)
 		m.appendGlobalLog(ev.Source, "✗ "+ev.Text, true)
 	case core.EventStatus:
-		// Transaction-wide phase label; deliberately touches nothing else so it
-		// can't disturb per-package item/progress state.
+		// Deliberately touches nothing else, so it can't disturb per-package
+		// state.
 		st.status = ev.Phase
 	case core.EventPrompt:
 		st.appendLog("⏸ " + ev.Text)
@@ -1137,11 +1076,9 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 	}
 }
 
-// appendGlobalLog records one line in the cross-backend activity log, keeping
-// a bounded tail. If the user has scrolled up, the offset grows by one so the
-// lines they're looking at stay put instead of jumping to the new tail — but
-// only when the new line is one the current filter (logFailuresOnly) would
-// actually show, or the view would shift under a line the user can't see.
+// appendGlobalLog records one activity-log line, keeping a bounded tail. When
+// scrolled up, the offset grows so the view stays put — but only for lines the
+// current filter shows, or the view would shift under an invisible line.
 func (m *Model) appendGlobalLog(source, text string, isError bool) {
 	const max = 1000
 	m.globalLog = append(m.globalLog, logEntry{source: source, text: text, isError: isError})
@@ -1153,9 +1090,7 @@ func (m *Model) appendGlobalLog(source, text string, isError bool) {
 	}
 }
 
-// visibleLog is the globalLog entries the current filter shows: every message,
-// or (with logFailuresOnly toggled on via keys.LogFilter) just the ones that
-// came from EventError.
+// visibleLog is the globalLog entries the current filter shows.
 func (m Model) visibleLog() []logEntry {
 	if !m.logFailuresOnly {
 		return m.globalLog

@@ -13,10 +13,9 @@ import (
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
 
-// Uv manages CLI tools installed via `uv tool install` (ruff, httpie, etc),
-// the same niche pipx fills. `uv tool list --outdated` is version-gated, so
-// like Pipx the update list comes from `uv tool list` cross-checked against
-// PyPI. Upgrades run `uv tool upgrade <pkg>` under a PTY.
+// Uv manages CLI tools installed via `uv tool install`. `uv tool list
+// --outdated` is version-gated, so like Pipx the list is cross-checked
+// against PyPI.
 type Uv struct{}
 
 func (Uv) Name() string  { return "uv" }
@@ -81,7 +80,7 @@ func (Uv) Check(ctx context.Context) ([]core.Update, error) {
 	}
 	wg.Wait()
 
-	// Compact away the slots that produced no update (Name stays "").
+	// Compact away slots that produced no update.
 	out2 := ups[:0]
 	for _, u := range ups {
 		if u.Name != "" {
@@ -121,10 +120,8 @@ func (u Uv) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEven
 	return events, nil
 }
 
-// runUpgrade streams one `uv tool upgrade <pkg>`. A tool pinned to an
-// explicit version (`uv tool install ruff==0.5.0`) makes uv decline with an
-// explanatory line rather than erroring; that line surfaces as a normal log
-// entry.
+// runUpgrade streams one `uv tool upgrade <pkg>`. uv declines a tool pinned to
+// an explicit version with a log line rather than an error.
 func (Uv) runUpgrade(ctx context.Context, events chan<- core.ProgressEvent, up core.Update) {
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "uv", Item: up.Name, Phase: "Upgrading"}
 

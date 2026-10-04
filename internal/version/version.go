@@ -1,7 +1,5 @@
-// Package version checks whether a newer spruce release is available on
-// GitHub, surfaced in the TUI header as a one-line "update available" notice.
-// The caller runs it as a Bubble Tea command; any failure (offline,
-// rate-limited, unparseable) is swallowed rather than shown.
+// Package version checks GitHub for a newer spruce release. Any failure
+// (offline, rate-limited, unparseable) is swallowed rather than shown.
 package version
 
 import (
@@ -15,9 +13,8 @@ import (
 	"time"
 )
 
-// latestReleaseURL is the public GitHub API endpoint for spruce's newest
-// non-prerelease. It requires no authentication (subject to the usual
-// unauthenticated rate limits, which are plenty for a once-per-launch check).
+// latestReleaseURL is spruce's newest non-prerelease. Unauthenticated rate
+// limits are plenty for a once-per-launch check.
 const latestReleaseURL = "https://api.github.com/repos/DaltonSW/spruce/releases/latest"
 
 // githubRelease is the subset of the releases JSON we care about.
@@ -26,22 +23,18 @@ type githubRelease struct {
 	HTMLURL string `json:"html_url"`
 }
 
-// Result is the outcome of a check. Latest is the newest release tag (e.g.
-// "v1.2.3") and URL is its GitHub page; when Available is false the other
-// fields are zero values.
+// Result is the outcome of a check; when Available is false the other fields
+// are zero.
 type Result struct {
 	Available bool
 	Latest    string
 	URL       string
 }
 
-// ResolveDev builds a descriptive version string for a local ("dev") build,
-// i.e. one where the ldflags-stamped cmd.Version was left at "dev". It
-// prefers the version info Go embeds in the binary at build time (works
-// regardless of the process's cwd, so it's correct for `go install`d
-// binaries run from anywhere) and only falls back to shelling out to git
-// against the current working directory — which only produces a real answer
-// when run from inside the source checkout — as a last resort. Never errors.
+// ResolveDev builds a descriptive version for a build whose ldflags-stamped
+// cmd.Version was left at "dev". It prefers Go's embedded build info (correct
+// for `go install`ed binaries run from anywhere) and only falls back to git in
+// the cwd, which works only from inside the checkout. Never errors.
 func ResolveDev() string {
 	if v := fromBuildInfo(); v != "" {
 		return v
@@ -63,14 +56,10 @@ func ResolveDev() string {
 	return strings.Join(parts, "-")
 }
 
-// fromBuildInfo derives a version string from the Go module/VCS info that
-// the toolchain embeds in the binary at build time. When installed via
-// `go install module@version`, Main.Version is the resolved tag or
-// pseudo-version (e.g. "v1.3.0") and is returned as-is. When built locally
-// without a version query (`go build .`, `go install .` from a checkout),
-// Main.Version is the literal "(devel)"; in that case the embedded
-// vcs.revision/vcs.modified settings (stamped from the local git repo at
-// build time, not read at runtime) are used to build a "<rev>-dev" string.
+// fromBuildInfo derives a version from embedded build info. Via
+// `go install module@version`, Main.Version is the resolved tag and is
+// returned as-is. A local build reports "(devel)", so the embedded
+// vcs.revision/vcs.modified settings build a "<rev>-dev" string instead.
 // Returns "" if build info has nothing usable.
 func fromBuildInfo() string {
 	bi, ok := debug.ReadBuildInfo()
@@ -103,8 +92,7 @@ func fromBuildInfo() string {
 	return revision + "-dev"
 }
 
-// gitTag returns the most recent tag reachable from HEAD (e.g. "v1.2.3"), or
-// "" if there are no tags or git fails.
+// gitTag returns the most recent tag reachable from HEAD, or "" on failure.
 func gitTag() string {
 	out, err := exec.Command("git", "describe", "--tags", "--abbrev=0").Output()
 	if err != nil {
@@ -113,8 +101,7 @@ func gitTag() string {
 	return strings.TrimSpace(string(out))
 }
 
-// gitShortCommit returns the abbreviated commit hash of HEAD (e.g. "abc1234"),
-// or "" if git fails.
+// gitShortCommit returns HEAD's abbreviated hash, or "" on failure.
 func gitShortCommit() string {
 	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
@@ -123,10 +110,8 @@ func gitShortCommit() string {
 	return strings.TrimSpace(string(out))
 }
 
-// Check fetches the latest spruce release from GitHub and reports whether it
-// is newer than current (the build-time version stamp, "dev" for a local
-// build). A "dev" build always counts as up-to-date. The request is bounded
-// by a 10s timeout; any error returns a zero Result rather than propagating.
+// Check reports whether GitHub's latest spruce release is newer than current.
+// Bounded by a 10s timeout; any error returns a zero Result.
 func Check(ctx context.Context, current string) Result {
 	if !shouldCheck(current) {
 		return Result{}
@@ -150,7 +135,7 @@ func Check(ctx context.Context, current string) Result {
 		return Result{}
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1 MiB cap
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return Result{}
 	}
@@ -170,27 +155,22 @@ func Check(ctx context.Context, current string) Result {
 	return Result{Available: true, Latest: rel.TagName, URL: rel.HTMLURL}
 }
 
-// shouldCheck reports whether a version check is worth performing. An empty
-// string is the only thing that skips it — there's nothing to compare
-// against. Even a "dev"-flavored current version (e.g. "abc1234-dev") is
-// still worth diffing against the latest release: isNewer treats its
-// non-numeric leading segment as lower than any numbered release, so it
-// correctly surfaces "update available" instead of being silently skipped.
+// shouldCheck skips only an empty version. A dev version like "abc1234-dev"
+// is still checked: isNewer ranks its non-numeric leading segment below any
+// numbered release, so it surfaces "update available".
 func shouldCheck(current string) bool {
 	return strings.TrimSpace(current) != ""
 }
 
-// segment is one dotted piece of a version string, split into its leading
-// numeric part and whatever remains (suffix, pre-release label, etc.).
+// segment is one dotted piece of a version: leading number plus the rest.
 type segment struct {
 	num  int
 	rest string
 }
 
-// isNewer reports whether latest is a higher version than current (both may
-// carry a leading "v"), comparing dotted numeric segments left to right; the
-// first that differs decides. Non-numeric segments fall back to a plain
-// string comparison.
+// isNewer reports whether latest is higher than current (either may carry a
+// leading "v"), comparing dotted segments left to right. Non-numeric segments
+// fall back to string comparison.
 func isNewer(current, latest string) bool {
 	current = strings.TrimPrefix(strings.TrimSpace(current), "v")
 	latest = strings.TrimPrefix(strings.TrimSpace(latest), "v")

@@ -40,8 +40,8 @@ type CheckResult struct {
 	Err     error
 }
 
-// CheckAll runs Check on every available backend concurrently and returns the
-// results once all have finished. Order matches Available().
+// CheckAll runs Check on every available backend concurrently. Order matches
+// Available().
 func CheckAll(ctx context.Context) []CheckResult {
 	backends := Available()
 	results := make([]CheckResult, len(backends))

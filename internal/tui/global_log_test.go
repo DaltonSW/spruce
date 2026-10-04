@@ -10,9 +10,8 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 )
 
-// applyEvent should feed the cross-backend log only from the "signal" kinds
-// (errors, prompts, raw tool output) — the per-package progress chatter would
-// just be noise in a log meant for diagnosing failures.
+// Only errors, prompts, and raw tool output reach the activity log; progress
+// chatter would be noise.
 func TestApplyEventGlobalLogFiltering(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 
@@ -50,9 +49,8 @@ func TestApplyEventGlobalLogFiltering(t *testing.T) {
 	}
 }
 
-// keys.LogFilter toggles the log between every message and just the ones
-// tagged isError (EventError); logScroll resets so switching views can't land
-// on an out-of-range offset counted against the other list's length.
+// keys.LogFilter toggles failures-only; logScroll resets since the old offset
+// was counted against the other list.
 func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateApplying
@@ -97,9 +95,8 @@ func TestGlobalLogBounded(t *testing.T) {
 	}
 }
 
-// Scrolling up and then receiving new events shouldn't yank the view back to
-// the tail — logScroll should grow to keep the same lines on screen, the same
-// way `less +F` behaves once you scroll away from the end.
+// New events while scrolled up mustn't yank the view back to the tail;
+// logScroll grows to keep the same lines on screen.
 func TestGlobalLogScrollPreservesPositionOnAppend(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	for i := 0; i < 20; i++ {
@@ -165,10 +162,8 @@ func TestLogScrollClamping(t *testing.T) {
 	}
 }
 
-// This is the concrete regression case for the motivating bug: a backend's
-// EventError text alone (e.g. npm's "exit status 1") is too terse to diagnose
-// anything, but the raw EventLog lines streamed just before it — npm's actual
-// registry error — are what the activity log panel exists to surface.
+// An EventError alone (npm's "exit status 1") is too terse to diagnose; the
+// log must also show the raw output streamed just before it.
 func TestActivityLogShowsRawOutputBeforeError(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateApplying
@@ -192,10 +187,8 @@ func TestActivityLogShowsRawOutputBeforeError(t *testing.T) {
 	}
 }
 
-// On a wide terminal the activity log tiles into the column with the most
-// free space — here the short brew/flatpak column beside the tall system list
-// — filling that column's room at its width rather than spanning the screen
-// below the grid, and leaving the system column its full height.
+// On a wide terminal the log tiles into the short brew/flatpak column beside
+// the system list, leaving the system column its full height.
 func TestActivityLogTilesIntoShortColumn(t *testing.T) {
 	m := gridModel(map[string]int{"system": 60, "brew": 10, "flatpak": 6})
 	m.width, m.height = 200, 50

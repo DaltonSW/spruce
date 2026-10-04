@@ -15,10 +15,8 @@ import (
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
 
-// Npm manages user/global-level npm packages — the CLI tools installed with
-// `npm install -g` (e.g. typescript, eslint) — never project/directory-local
-// dependencies. Its update list comes from `npm outdated -g --json`, and each
-// upgrade is `npm install -g <pkg>@latest` streamed under a PTY.
+// Npm manages global npm packages (`npm install -g`), never project-local
+// dependencies.
 type Npm struct{}
 
 func (Npm) Name() string  { return "npm" }
@@ -51,8 +49,8 @@ func (Npm) Check(ctx context.Context) ([]core.Update, error) {
 	return parseNpmOutdated(out)
 }
 
-// npmOutdatedEntry is one value of the `npm outdated --json` object, which is
-// keyed by package name.
+// npmOutdatedEntry is one value of the `npm outdated --json` object, keyed by
+// package name.
 type npmOutdatedEntry struct {
 	Current  string `json:"current"`
 	Wanted   string `json:"wanted"`
@@ -60,9 +58,8 @@ type npmOutdatedEntry struct {
 	Location string `json:"location"`
 }
 
-// parseNpmOutdated turns `npm outdated -g --json` output into updates.
-// Entries with no installed version, or already at latest, are skipped.
-// Results are sorted by name since map order is random.
+// parseNpmOutdated turns `npm outdated -g --json` output into updates sorted
+// by name, skipping entries not installed or already at latest.
 func parseNpmOutdated(data []byte) ([]core.Update, error) {
 	data = []byte(strings.TrimSpace(string(data)))
 	if len(data) == 0 {
@@ -173,10 +170,9 @@ func (n Npm) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEve
 	return events, nil
 }
 
-// runInstall streams one `npm install -g <pkg>@latest`. npm's install output
-// is sparse, so the phase is fixed per package and completion is inferred
-// from a clean exit. npm supports a real --dry-run, so dry runs invoke it
-// directly.
+// runInstall streams one `npm install -g <pkg>@latest`. Output is sparse, so
+// completion is inferred from a clean exit. npm's --dry-run is real, so dry
+// runs invoke it directly.
 func (Npm) runInstall(ctx context.Context, events chan<- core.ProgressEvent, u core.Update, dryRun bool) {
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "npm", Item: u.Name, Phase: "Installing"}
 

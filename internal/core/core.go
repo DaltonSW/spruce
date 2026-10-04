@@ -1,9 +1,6 @@
-// Package core defines the backend-agnostic data model and interface.
-//
-// The whole point: the TUI only ever talks to these types and the Backend
-// interface. Every messy per-tool difference (system packages via
-// PackageKit/D-Bus, brew via JSON+PTY, flatpak via CLI, snap via the snapd
-// REST socket) stays isolated inside a backend implementation.
+// Package core defines the backend-agnostic data model and interface. The TUI
+// only ever talks to these types; every per-tool difference stays inside a
+// backend implementation.
 package core
 
 import (
@@ -19,7 +16,7 @@ type Update struct {
 
 	Source    string // which backend produced it, e.g. "brew", "flatpak"
 	Repo      string // backend-specific origin (tap, remote, repo), optional
-	Ref       string // opaque backend handle (e.g. PackageKit package_id); empty if N/A
+	Ref       string // opaque backend handle (e.g. PackageKit package_id), optional
 	SizeBytes int64  // download size if known, else 0
 	Pinned    bool
 	Kind      string // "package", "cask", "formula", "app", "snap", ...
@@ -34,14 +31,11 @@ type Plan struct {
 	Selected      []Update
 	DownloadBytes int64
 	NeedsRoot     bool // satisfied via polkit/snapd, not raw sudo
-	DryRun        bool // simulate the upgrade without mutating the system
-	// Anything the user should see before committing: extra deps pulled in,
-	// removals, warnings, etc.
+	DryRun        bool
+	// Notes are shown before committing: extra deps, removals, warnings.
 	Notes []string
-	// AutoConfirmPrompts tells a backend it may suppress interactive
-	// install/upgrade confirmation prompts (e.g. brew's ask-mode) because the
-	// TUI already secured the user's consent via its own gate. Backends
-	// without such a prompt ignore it.
+	// AutoConfirmPrompts lets a backend suppress its own confirmation prompts
+	// (e.g. brew's ask-mode); the TUI already got the user's consent.
 	AutoConfirmPrompts bool
 }
 
@@ -51,14 +45,14 @@ type EventKind int
 const (
 	EventPhase    EventKind = iota // high-level stage ("Downloading", "Installing")
 	EventProgress                  // numeric progress for the current item/txn
-	EventLog                       // a raw line from the tool, for the detail pane
+	EventLog                       // a raw line from the tool
 	EventPrompt                    // tool is blocked asking a question
 	EventItemDone                  // one package finished
 	EventError                     // something went wrong
 	EventDone                      // the whole transaction finished
-	EventStatus                    // transaction-wide phase label (no item), e.g.
-	// "resolving dependencies" — distinct from EventPhase so it never disturbs
-	// per-package item/progress state. Carried in the Phase field.
+	// EventStatus is a transaction-wide phase label (no item), carried in
+	// Phase. Distinct from EventPhase so it never disturbs per-package state.
+	EventStatus
 	EventOverall // whole-transaction progress (Fraction, Remaining), deps included
 )
 
@@ -69,21 +63,21 @@ type Stage int
 const (
 	StageNone     Stage = iota // backend doesn't distinguish stages
 	StageDownload              // fetching; the item isn't applied yet
-	StageInstall               // applying the item to the system
+	StageInstall
 )
 
 // ProgressEvent is the single currency Apply streams back to the UI.
 // Most fields are optional; the UI reads whatever is relevant per Kind.
 type ProgressEvent struct {
 	Kind     EventKind
-	Source   string  // backend name, so the UI can route to the right row
-	Item     string  // package/app the event concerns
+	Source   string // backend name, for routing to the right panel
+	Item     string
 	Phase    string  // for EventPhase
 	Fraction float64 // 0.0–1.0 for EventProgress
 	Text     string  // log line / prompt question / error message
 	OK       bool    // for EventDone / EventItemDone
-	Stage    Stage   // for EventPhase / EventProgress; StageNone for most backends
-	// For EventOverall: the tool's own time-left estimate; 0 means unknown.
+	Stage    Stage   // for EventPhase / EventProgress
+	// Remaining is EventOverall's time-left estimate; 0 means unknown.
 	Remaining time.Duration
 }
 
@@ -92,13 +86,12 @@ type Backend interface {
 	// Name is a stable identifier, e.g. "system", "brew", "flatpak", "snap".
 	Name() string
 
-	// Icon is a short glyph shown beside the backend's name in its panel — an
-	// emoji or Nerd Font rune. May be "" for no icon.
+	// Icon is a short glyph (emoji or Nerd Font rune) shown beside the name;
+	// may be "".
 	Icon() string
 
-	// Color is this backend's accent color, used for its panel name and border.
-	// A lipgloss color string (an ANSI index like "12" or a hex like "#00add8");
-	// "" falls back to the UI's default accent.
+	// Color is the backend's accent as a lipgloss color string (ANSI index or
+	// hex); "" uses the UI default.
 	Color() string
 
 	// Available reports whether this manager exists on the current system
@@ -111,9 +104,8 @@ type Backend interface {
 	// Plan resolves a selection into a concrete preview. Read-only.
 	Plan(ctx context.Context, selected []Update) (Plan, error)
 
-	// Apply executes the upgrade, streaming events on the returned channel
-	// until it closes. It runs the work in its own goroutine and must respect
-	// ctx cancellation. Backends that hit an interactive prompt should emit an
-	// EventPrompt rather than blocking silently.
+	// Apply executes the upgrade in its own goroutine, streaming events until
+	// the channel closes, and must respect ctx cancellation. A backend that
+	// hits an interactive prompt emits EventPrompt rather than blocking.
 	Apply(ctx context.Context, plan Plan) (<-chan ProgressEvent, error)
 }

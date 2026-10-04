@@ -9,15 +9,12 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 )
 
-// DemoBackends returns a set of fake backends for exercising the UI without
-// touching the system (spruce --demo). They simulate realistic discovery delays
-// and a scripted, animated apply, and cover every panel state: a big scrolling
-// list, small lists, an up-to-date backend, and an apply that fails partway.
+// DemoBackends returns fake backends for --demo that cover every panel state:
+// a big scrolling list, small lists, an up-to-date backend, and an apply that
+// fails partway.
 func DemoBackends() []core.Backend {
-	// applyStep sets each backend's per-package pace: a package downloads in 4
-	// ticks of applyStep and installs in ~2 more. The system list has many small
-	// packages so it stays fast per-item; the smaller managers install heftier
-	// things more slowly, so they don't all finish long before system.
+	// A package downloads in 4 ticks of applyStep and installs in ~2 more. The
+	// smaller managers go slower so they don't all finish long before system.
 	return []core.Backend{
 		demoBackend{name: "system", icon: "", color: "#a3be8c", count: 42, checkDelay: 3800 * time.Millisecond, applyStep: 90 * time.Millisecond, staged: true},
 		demoBackend{name: "brew", icon: "", color: "#f6b552", count: 6, checkDelay: 1200 * time.Millisecond, applyStep: 520 * time.Millisecond},
@@ -37,7 +34,7 @@ type demoBackend struct {
 	count      int
 	checkDelay time.Duration
 	applyStep  time.Duration // per-package apply pacing; see DemoBackends
-	failApply  bool          // emit an error partway through Apply, to exercise that path
+	failApply  bool          // emit an error partway through Apply
 	staged     bool          // download everything, then install (PackageKit-style)
 }
 
@@ -60,8 +57,7 @@ func (d demoBackend) Check(ctx context.Context) ([]core.Update, error) {
 			Source:         d.name,
 			Kind:           "package",
 			Pinned:         pinned,
-			// Spread a believable range of sizes (tens of kB to ~200 MB) so the
-			// size column and totals have something to show.
+			// Tens of kB to ~200 MB.
 			SizeBytes: int64(40_000+i*97_000) * int64(1+i%7),
 		})
 	}
@@ -110,13 +106,8 @@ func (d demoBackend) Apply(ctx context.Context, plan core.Plan) (<-chan core.Pro
 			}
 			sleep(ctx, jitter(2*d.applyStep))
 
-			// Fail one item partway through, only when there's more than one item
-			// — a one-off install of a single package has no midpoint to fail at,
-			// and should be allowed to succeed. Real backends (flatpak, npm, …)
-			// keep applying the rest of the selection after one package errors —
-			// see flatpak.go's per-item runUpdate loop — so this only skips the
-			// done event for the failed item and moves on, rather than aborting
-			// the whole run.
+			// Fail one item midway (a single-package install succeeds). Like
+			// real backends, keep applying the rest rather than aborting.
 			if d.failApply && len(plan.Selected) > 1 && i == len(plan.Selected)/2 {
 				if !emit(core.ProgressEvent{Kind: core.EventError, Item: u.Name, Text: "simulated failure during install"}) {
 					return

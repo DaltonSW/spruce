@@ -1,10 +1,6 @@
-// Command spruce is a pretty TUI front-end over the package upgrade
-// workflows that already exist on the system (system packages via PackageKit,
-// brew, flatpak, snap). It does not reimplement any of them — each backend
-// drives the real tool and streams progress back to the UI.
-//
-// Command handling (help, version, completions) is wired in cmd; main just
-// hands off to it.
+// Command spruce is a TUI front-end over the package upgrade workflows already
+// on the system. It never reimplements a package manager — each backend drives
+// the real tool and streams progress back to the UI.
 package main
 
 import (

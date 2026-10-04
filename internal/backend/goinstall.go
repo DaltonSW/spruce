@@ -15,11 +15,9 @@ import (
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
 
-// Go wraps the `go` toolchain to manage binaries installed via `go install
-// <pkg>@<version>`. There is no native "outdated" for these, so we reconstruct
-// it: enumerate the install dir, read each binary's embedded module info with
-// `go version -m`, resolve the latest version via `go list -m ...@latest`, and
-// diff the two with semver. Upgrades are `go install <pkg>@latest` under a PTY.
+// Go manages binaries installed via `go install`. With no native "outdated",
+// it reads each binary's module info (`go version -m`), resolves the latest
+// via `go list -m ...@latest`, and diffs with semver.
 type Go struct{}
 
 func (Go) Name() string  { return "go" }
@@ -40,8 +38,8 @@ func goEnv() []string {
 // goBin holds the parsed build info for one installed Go binary.
 type goBin struct {
 	name    string // binary basename, e.g. "gopls"
-	module  string // module path, for version resolution, e.g. "golang.org/x/tools/gopls"
-	pkg     string // package path, for `go install`, e.g. "golang.org/x/tools/gopls"
+	module  string // for version resolution
+	pkg     string // for `go install`
 	version string // installed version, e.g. "v0.14.2"
 }
 
@@ -104,7 +102,7 @@ func (Go) Check(ctx context.Context) ([]core.Update, error) {
 	}
 	wg.Wait()
 
-	// Compact away the slots that produced no update (Name stays "").
+	// Compact away slots that produced no update.
 	out := ups[:0]
 	for _, u := range ups {
 		if u.Name != "" {
@@ -156,14 +154,13 @@ func parseGoVersionM(name, out string) (goBin, bool) {
 		return goBin{}, false
 	}
 	if b.pkg == "" {
-		b.pkg = b.module // fall back to the module path if no explicit package path
+		b.pkg = b.module
 	}
 	return b, true
 }
 
-// goLatestVersion resolves the newest version of a module via the module proxy,
-// or "" if it can't be determined (network error, no versions). Best-effort:
-// a failure just means we don't offer an update for that binary.
+// goLatestVersion resolves a module's newest version via the module proxy, or
+// "" if it can't be determined.
 func goLatestVersion(ctx context.Context, module string) string {
 	cmd := exec.CommandContext(ctx, "go", "list", "-m", "-f", "{{.Version}}", module+"@latest")
 	cmd.Env = goEnv()
@@ -186,8 +183,8 @@ func (g Go) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEven
 		defer close(events)
 
 		if plan.DryRun {
-			// `go install` has no dry-run flag, so we must never invoke it here —
-			// report what would run and stop. (Same discipline as packagekit.go.)
+			// `go install` has no dry-run flag, so never invoke it here —
+			// report what would run and stop.
 			for _, u := range plan.Selected {
 				events <- core.ProgressEvent{Kind: core.EventLog, Source: "go",
 					Text: fmt.Sprintf("(dry run — would run: go install %s@latest)", g.installTarget(u))}

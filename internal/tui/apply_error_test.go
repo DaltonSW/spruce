@@ -28,9 +28,7 @@ func normalize(s string) string {
 	return b.String()
 }
 
-// A failed single-package apply must render the backend's whole error, wrapped
-// across the panel, not truncate it to one clipped line — the panel grows to
-// fit so the reason is legible.
+// A failed apply must render the backend's whole error wrapped, not truncated.
 func TestFailedApplyShowsFullError(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateApplying
@@ -59,9 +57,8 @@ func TestFailedApplyShowsFullError(t *testing.T) {
 	}
 }
 
-// A single-package apply panel is only one content row tall, so the transaction
-// status (dnf5's silent depsolve phase) must surface on the package row itself —
-// not just the bottom line, which there's no room for.
+// A single-package panel has no room for the bottom line, so the transaction
+// status (dnf5's silent depsolve) must surface on the package row itself.
 func TestPrepStatusShowsOnRow(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateApplying

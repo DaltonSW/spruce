@@ -13,8 +13,8 @@ import (
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
 
-// Brew wraps Homebrew. There is no embedding API, so we use its machine-readable
-// JSON for the update list and PTY-wrap `brew upgrade` for live progress.
+// Brew wraps Homebrew: JSON for the update list, PTY-wrapped `brew upgrade`
+// for live progress.
 type Brew struct{}
 
 func (Brew) Name() string  { return "brew" }
@@ -184,9 +184,8 @@ func brewDryRunUpgrades(ctx context.Context, argv []string) []string {
 	return parseBrewUpgrades(string(out))
 }
 
-// parseBrewUpgrades extracts the package lines under "==> Would upgrade N
-// outdated packages" from `brew upgrade --dry-run` output, normalized to
-// single-spaced lines.
+// parseBrewUpgrades extracts the single-spaced package lines under "==> Would
+// upgrade N outdated packages" from `brew upgrade --dry-run` output.
 func parseBrewUpgrades(out string) []string {
 	var lines []string
 	inBlock := false

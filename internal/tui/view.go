@@ -20,9 +20,8 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 )
 
-// helpKeycap renders one binding as a bold-accent key plus its dim label —
-// "q quit" — the key colored so it pops against the receding grey description,
-// no brackets so the footer stays clean.
+// helpKeycap renders one binding as a bold-accent key plus its dim label
+// ("q quit"), no brackets.
 func helpKeycap(b key.Binding) string {
 	h := b.Help()
 	if h.Key == "" && h.Desc == "" {
@@ -35,11 +34,9 @@ func helpKeycap(b key.Binding) string {
 	return cap + " " + dimStyle.Render(h.Desc)
 }
 
-// helpRow joins bindings into one footer line with the shared " · " separator,
-// skipping disabled/empty bindings. Replaces help.ShortHelpView so the key and
-// its description can be styled separately (bold-accent key, dim label); like it,
-// a row wider than width is truncated to the items that fit, with a trailing
-// ellipsis.
+// helpRow joins enabled bindings into one footer line. Replaces
+// help.ShortHelpView so key and description can be styled separately; like it,
+// a row wider than width is truncated with a trailing ellipsis.
 func helpRow(width int, bindings []key.Binding) string {
 	sep := helpStyle.Render(sepTight)
 	sepW := lipgloss.Width(sep)
@@ -61,9 +58,7 @@ func helpRow(width int, bindings []key.Binding) string {
 			s = sep + s
 			w += sepW
 		}
-		// Once an item won't fit, stop rather than overflow the row (the layout
-		// budgets on the footer fitting width). Append the ellipsis to mark the
-		// truncation when there's room for it; otherwise just cut.
+		// The layout budgets on the footer fitting width, so never overflow.
 		if width > 0 && total+w > width {
 			if total+tailW <= width {
 				b.WriteString(tail)
@@ -76,10 +71,8 @@ func helpRow(width int, bindings []key.Binding) string {
 	return b.String()
 }
 
-// helpGroups renders labeled footer rows, one per group, with the labels padded
-// to a common width so the keycaps align into a column and the labels read as a
-// legend down the left edge. Each row's bindings go through helpRow, so per-row
-// width truncation still applies (minus the label gutter).
+// helpGroups renders one labeled footer row per group, labels padded to a
+// common width so the keycaps align into a column.
 func helpGroups(width int, groups []helpGroup) string {
 	labelW := 0
 	for _, g := range groups {
@@ -98,10 +91,9 @@ func helpGroups(width int, groups []helpGroup) string {
 	return b.String()
 }
 
-// bannerLines is the "spruce" wordmark, rendered once at startup with a static
-// cyan→pink gradient (the same accents in gradPalette) baked in as ANSI codes.
-// nil when the font can't load, in which case the header falls back to plain text.
-// bannerWidth is the widest line, used to decide when the banner fits the terminal.
+// bannerLines is the "spruce" wordmark, rendered once at startup with its
+// gradient baked in as ANSI codes; nil when the font can't load (plain-text
+// fallback). bannerWidth is its widest line.
 var (
 	bannerLines []string
 	bannerWidth int
@@ -130,10 +122,8 @@ func headerContent(width int) string {
 	return strings.Join(bannerLines, "\n")
 }
 
-// gradientText renders s with a left-to-right RGB linear gradient from
-// gradientPrimary to gradientSecondary — the same two stops the banner uses —
-// applied per rune across the string's visible width. Short strings still get a
-// smooth sweep because the factor is computed over the rune count.
+// gradientText renders s with a per-rune left-to-right gradient from
+// gradientPrimary to gradientSecondary, the banner's stops.
 func gradientText(s string) string {
 	if s == "" {
 		return s
@@ -306,9 +296,9 @@ func (m Model) viewSelecting() string {
 	return b.String()
 }
 
-// panelSources is every backend that should get a panel: all detected backends
-// (even those still checking or with zero updates). Falls back to the
-// rows-derived order when discovered isn't populated (e.g. in tests).
+// panelSources is every detected backend, even those still checking or with
+// zero updates. Falls back to rows-derived order when discovered is empty
+// (e.g. in tests).
 func (m Model) panelSources() []string {
 	if len(m.discovered) > 0 {
 		return m.discovered
@@ -317,9 +307,8 @@ func (m Model) panelSources() []string {
 }
 
 // panels returns the backends to render, in display order. Available() yields
-// the system backend (PackageKit, the big one) first, so it sits at the top of
-// the stack and gets the tallest panel. Using this fixed order rather than a
-// live row-count keeps the layout stable while results stream in.
+// the system backend first, so it gets the top, tallest panel. A fixed order
+// rather than live row counts keeps the layout stable while results stream in.
 func (m Model) panels() []string {
 	return m.panelSources()
 }
@@ -368,16 +357,13 @@ func (m Model) selectAvailHeight() int {
 const minStackPanelH = 4
 
 // minApplyPanelH is the floor an Applying-screen panel can shrink to: border
-// (2) + header (1) + spacer (1) + progress bar (1) + one package row (1).
-// Taller than minStackPanelH so squeezing a panel for the activity log below
-// (see applyGrid) never drops below renderApplyPanel's contentH>=3 threshold
-// for drawing the overall progress bar — losing that would hide the one
-// piece of apply-progress info (ETA, rate) the log itself doesn't carry.
+// (2) + header + spacer + progress bar + one package row. Squeezing for the
+// activity log must never drop below renderApplyPanel's contentH>=3 threshold
+// for the progress bar, which carries the ETA/rate the log doesn't.
 const minApplyPanelH = 6
 
-// panelGutter is the blank left margin inside every panel, so the header and rows
-// don't hug the border. Content is sized to innerW-panelGutter and then prefixed
-// with this many spaces, keeping each line exactly innerW wide.
+// panelGutter is the blank left margin inside every panel. Content is sized to
+// innerW-panelGutter and then prefixed, keeping each line exactly innerW wide.
 const panelGutter = 1
 
 // sep joins segments of a top-level status line (" 3 selected · 12 MB · …");
@@ -387,14 +373,13 @@ const (
 	sepTight = " · "
 )
 
-// indent prefixes the panel's left gutter to a line already sized to the content
-// width, yielding a line of the full inner width.
+// indent prefixes the panel's left gutter to a content-width line.
 func indent(line string) string {
 	return strings.Repeat(" ", panelGutter) + line
 }
 
-// sourceColor is a backend's accent color (its Color()), or "" when it declares
-// none or isn't known — callers fall back to the UI default in that case.
+// sourceColor is a backend's Color(), or "" (callers fall back to the UI
+// default).
 func (m Model) sourceColor(src string) string {
 	if b := m.byName[src]; b != nil {
 		return b.Color()
@@ -410,8 +395,8 @@ func (m Model) sourceIcon(src string) string {
 	return ""
 }
 
-// sourceLabel is a backend's icon + upper-cased name rendered in its accent
-// color — the identity chip the confirm modals show at the head of each row.
+// sourceLabel is a backend's icon + upper-cased name in its accent color, as
+// shown at the head of each confirm-modal row.
 func (m Model) sourceLabel(src string) string {
 	style := groupStyle
 	if c := m.sourceColor(src); c != "" {
@@ -424,18 +409,16 @@ func (m Model) sourceLabel(src string) string {
 	return style.Render(name)
 }
 
-// panelHeader renders a panel's header line — icon and name in its accent
-// color, with a dim right-hand note (count/spinner/timer) — shared by the
-// selecting and applying panels so the two can't drift. color/icon are the
-// backend's; "" falls back to the UI accent and no icon.
+// panelHeader renders a panel's header line (icon, name, dim right-hand note),
+// shared by the selecting and applying panels so they can't drift. Empty
+// color/icon fall back to the UI accent and no icon.
 func panelHeader(index int, src, right string, contentW int, icon, color string) string {
 	style := groupStyle
 	if color != "" {
 		style = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color))
 	}
-	// A bold-accent number badge ("1 ") marks each panel; it's the key you press
-	// to jump to it. Reserve its width (and the icon's) so the name truncates, not
-	// the badge or icon, on a narrow panel.
+	// The number badge is the key that jumps to this panel. Reserve its width
+	// (and the icon's) so only the name truncates on a narrow panel.
 	badge, badgeW := "", 0
 	if index > 0 {
 		n := strconv.Itoa(index)
@@ -454,11 +437,9 @@ func panelHeader(index int, src, right string, contentW int, icon, color string)
 	return padRight(badge+style.Render(title)+dimStyle.Render(right), contentW)
 }
 
-// panelLayout returns the total (bordered) height of each panel, in order,
-// sized to its content so a backend with a single update doesn't sprawl. When
-// heights overflow availH, the tallest panel (the system list) drains to its
-// floor first, so it shrinks and scrolls while smaller panels stay whole.
-// floor is the least a panel may shrink to — see minStackPanelH/minApplyPanelH.
+// panelLayout returns each panel's bordered height, sized to its content. On
+// overflow the tallest panel (the system list) drains to floor first, so it
+// scrolls while smaller panels stay whole.
 func panelLayout(content []int, availH, floor int) []int {
 	heights := make([]int, len(content))
 	naturals := make([]int, len(content))
@@ -471,12 +452,9 @@ func panelLayout(content []int, availH, floor int) []int {
 	return shrinkToFit(heights, naturals, floors, availH)
 }
 
-// shrinkToFit drains a set of panel/band heights down to availH, reclaiming
-// from the largest entry first and draining it fully to its floor before
-// touching the next — so the biggest item absorbs the squeeze while smaller
-// ones stay whole. heights is mutated in place and returned; floors[i] is the
-// smallest entry i may shrink to. If everything's at its floor, total may
-// still exceed availH.
+// shrinkToFit drains heights down to availH, draining the largest entry fully
+// to its floor before touching the next. heights is mutated in place and
+// returned. If everything's at its floor, the total may still exceed availH.
 func shrinkToFit(heights, naturals, floors []int, availH int) []int {
 	total := 0
 	for _, h := range heights {
@@ -486,7 +464,7 @@ func shrinkToFit(heights, naturals, floors []int, availH int) []int {
 		idx := -1
 		for i, h := range heights {
 			if h <= floors[i] {
-				continue // already at the floor; can't shrink further
+				continue
 			}
 			if idx < 0 || naturals[i] > naturals[idx] {
 				idx = i
@@ -502,32 +480,28 @@ func shrinkToFit(heights, naturals, floors []int, availH int) []int {
 	return heights
 }
 
-// Column layout constants. minColW is the narrowest a column may get before we
-// stop adding columns (below it, rows aren't readable), so on a narrow terminal
-// the layout collapses to a single full-width stack. colGap is the blank column
-// between adjacent columns.
+// minColW is the narrowest readable column; below it the layout collapses to
+// fewer columns. colGap is the blank column between adjacent columns.
 const (
 	minColW = 64
 	colGap  = 1
 )
 
-// panelBox is one backend's computed placement: the total (bordered) width and
-// height its box gets, and its 1-based number badge (its position in panels()
-// order).
+// panelBox is one backend's computed placement: bordered size and its 1-based
+// number badge (position in panels() order).
 type panelBox struct {
 	src   string
 	w, h  int
 	index int
 }
 
-// column is a vertical stack of panels; the layout is one or more columns joined
-// side by side. Boxes in a column share the column's width.
+// column is a vertical stack of panels sharing one width.
 type column struct {
 	boxes []panelBox
 }
 
-// naturalsOf is the natural (bordered) height each panel wants: content + 2
-// border + 1 header, floored at floor.
+// naturalsOf is each panel's natural bordered height (content + border +
+// header), floored at floor.
 func naturalsOf(content []int, floor int) []int {
 	n := make([]int, len(content))
 	for i, c := range content {
@@ -536,84 +510,61 @@ func naturalsOf(content []int, floor int) []int {
 	return n
 }
 
-// columnCount chooses how many columns to split into: a panel taller than the
-// screen gets a column of its own, and the shorter panels are packed into just
-// enough further columns to fit. Capped by maxCols (what the terminal width
-// allows), so a narrow terminal collapses to one column.
-func columnCount(naturals []int, availH, maxCols int) int {
-	tall, shortSum, shortN := 0, 0, 0
-	for _, n := range naturals {
-		if n > availH {
-			tall++
-		} else {
-			shortSum += n
-			shortN++
+// flowColumns assigns panels to columns in order, filling each to availH
+// before wrapping. Column 0 starts headerH tall. A panel taller than the screen
+// gets a column to itself (and shrinks later). With maxCols > 0 the last column
+// takes whatever's left; maxCols <= 0 means unlimited, to count how many
+// columns a full flow needs.
+func flowColumns(naturals []int, headerH, availH, maxCols int) [][]int {
+	members := [][]int{nil}
+	h := headerH
+	for i, n := range naturals {
+		last := maxCols > 0 && len(members) == maxCols
+		if len(members[len(members)-1]) > 0 && h+n > availH && !last {
+			members = append(members, nil)
+			h = 0
 		}
+		members[len(members)-1] = append(members[len(members)-1], i)
+		h += n
 	}
-	shortCols := 0
-	if shortSum > availH { // shorts need more than one column to avoid scrolling
-		shortCols = clampInt((shortSum+availH-1)/availH, 1, shortN)
-	} else if shortN > 0 {
-		shortCols = 1
-	}
-	return clampInt(tall+shortCols, 1, maxCols)
+	return members
 }
 
-// columnLayout packs panels into balanced columns: each panel (in panels()
-// order) drops into the currently-shortest column, so the tall system list
-// lands alone in one column and small backends stack beside it. remeasure,
-// when non-nil, recomputes content-line counts once the column width is known
-// (apply panels wrap error text to it). packAvailH decides the column count
-// (and so each column's width) exactly as if the grid owned the whole
-// terminal; fitAvailH is the (possibly smaller) vertical budget each column's
-// panels actually shrink to fit, down to floor. Callers that need to hold
-// back room in a column — the Applying screen's activity log tile — pass a
-// smaller fitAvailH so the squeeze lands on panel height (drain-to-floor,
-// same as any overflow) rather than forcing extra, narrower columns. Both
-// avails are equal for callers with nothing else to reserve.
+// columnLayout flows panels into the fewest columns (up to what the width
+// allows) that place every panel without spilling. remeasure, when non-nil,
+// recomputes content-line counts once the column width is known (apply panels
+// wrap error text to it). packAvailH decides where columns break, as if the
+// grid owned the whole terminal; fitAvailH is the budget each column's panels
+// then shrink to. Reserving room (the Applying screen's log tile) via a smaller
+// fitAvailH squeezes panel heights without changing which column a panel lands
+// in.
 func (m Model) columnLayout(sources []string, content []int, packAvailH, fitAvailH, floor int, remeasure func(colW int) []int) []column {
 	fullW := m.width
 	if fullW <= 0 {
 		fullW = 80
 	}
 	maxCols := clampInt((fullW+colGap)/(minColW+colGap), 1, max(len(sources), 1))
-	cols := columnCount(naturalsOf(content, floor), packAvailH, maxCols)
-	colW := (fullW - (cols-1)*colGap) / cols
-	if remeasure != nil {
-		content = remeasure(colW)
-	}
 
-	// headerH is what the header box tiled above column 0 costs there.
-	headerH := m.headerHeight(colW)
-
-	// Greedy balance: place each panel into the shortest column so far. The
-	// first source always seeds column 0, since the header tiles above it.
-	naturals := naturalsOf(content, floor)
-	members := make([][]int, cols)
-	colHeight := make([]int, cols)
-	start := 0
-	if len(sources) > 0 {
-		members[0] = append(members[0], 0)
-		colHeight[0] = headerH + naturals[0]
-		start = 1
-	}
-	for i := start; i < len(sources); i++ {
-		best := 0
-		for c := 1; c < cols; c++ {
-			if colHeight[c] < colHeight[best] {
-				best = c
-			}
+	// Width (and so header height and remeasured content) depends on the column
+	// count, so each try reflows from scratch.
+	var colW, headerH int
+	var members [][]int
+	for cols := 1; cols <= maxCols; cols++ {
+		colW = (fullW - (cols-1)*colGap) / cols
+		if remeasure != nil {
+			content = remeasure(colW)
 		}
-		members[best] = append(members[best], i)
-		colHeight[best] += naturals[i]
+		headerH = m.headerHeight(colW)
+		naturals := naturalsOf(content, floor)
+		if len(flowColumns(naturals, headerH, packAvailH, 0)) <= cols || cols == maxCols {
+			members = flowColumns(naturals, headerH, packAvailH, cols)
+			break
+		}
 	}
 
-	// Fit each column's panels to the height independently, reusing the 1-D drain
-	// so an over-tall column shrinks its biggest panel (the system list) first.
-	// Column 0's budget is reduced by headerH.
-	columns := make([]column, cols)
-	for c := range members {
-		idxs := members[c]
+	// Fit each column independently; column 0's budget loses headerH.
+	columns := make([]column, len(members))
+	for c, idxs := range members {
 		cont := make([]int, len(idxs))
 		for k, i := range idxs {
 			cont[k] = content[i]
@@ -639,17 +590,15 @@ func (m Model) selectLayout() []column {
 }
 
 // applyLayout is the column layout for the Applying screen, with the activity
-// log tiled in as one more box (see applyGrid). A normal panel reserves two
-// extra content lines for the spacer + overall progress bar that
-// renderApplyPanel pins to the bottom. A failed backend renders no bar;
-// instead its content grows to fit the word-wrapped error at the column width.
+// log tiled in as one more box (see applyGrid).
 func (m Model) applyLayout() []column {
 	cols, _ := m.applyGrid()
 	return cols
 }
 
-// applyLayoutFit is applyLayout's column packing for a given fit-height
-// budget; see applyGrid for why it varies while the column count doesn't.
+// applyLayoutFit is applyLayout's packing for a given fit-height budget. A
+// normal panel reserves two lines for the spacer + progress bar; a failed one
+// renders no bar and grows to fit its wrapped error instead.
 func (m Model) applyLayoutFit(fitAvailH int) []column {
 	srcs := m.appliedSources()
 	base := make([]int, len(srcs))
@@ -670,12 +619,11 @@ func (m Model) applyLayoutFit(fitAvailH int) []column {
 	})
 }
 
-// logSrc is the sentinel panelBox.src for the activity log's tile; it can't
-// collide with a backend name, so panelBoxFor lookups never match it.
+// logSrc is the activity log tile's panelBox.src; it can't collide with a
+// backend name.
 const logSrc = "\x00log"
 
-// columnHeights is how tall each column of a layout stands: its panels plus,
-// for column 0, the header box tiled above them.
+// columnHeights is each column's height, including column 0's header.
 func (m Model) columnHeights(cols []column) []int {
 	hs := make([]int, len(cols))
 	for c, col := range cols {
@@ -689,31 +637,24 @@ func (m Model) columnHeights(cols []column) []int {
 	return hs
 }
 
-// minLogBandH is the least height the activity log tile may have: 2 border +
-// 1 header + 1 content line. Deliberately thin — reserving more would come out
-// of the panel grid's own floor (minApplyPanelH) and start eating package rows
-// the grid needs more than the log needs extra lines.
+// minLogBandH is the activity log tile's minimum: border + header + one line.
+// Deliberately thin — any more would eat package rows the grid needs more.
 const minLogBandH = 4
 
-// applyGrid returns the Applying screen's column layout with the activity log
-// tiled into it, and how many log lines are visible (-1 if it didn't fit). The
-// log drops into whichever column has the most room left under its panels and
-// fills it, so it occupies the space a short column would otherwise leave
-// blank. The column *count* always comes from the full available height (via
-// applyLayoutFit -> columnLayout's packAvailH), so the log never forces extra,
-// narrower columns; when no column has minLogBandH spare at full height, the
-// host column's panels are refit with that much held back, draining its
-// tallest toward its floor (ordinary overflow shrinking) to make room. A terminal too short for
-// panels to clear their own floor still gets no log rather than overflowing.
+// applyGrid returns the Applying screen's layout with the activity log tiled
+// into the column with the most room left, and the log's visible line count
+// (-1 if it didn't fit). The column count always comes from the full height,
+// so the log never forces extra, narrower columns; when no column has
+// minLogBandH spare, the host column's panels are squeezed to make room. A
+// terminal too short for that gets no log rather than overflowing.
 func (m Model) applyGrid() ([]column, int) {
 	full := m.selectAvailHeight()
 	whole := m.applyLayoutFit(full)
 	if cols, h := m.tileLog(whole, full); h >= 0 {
 		return cols, h
 	}
-	// Column membership doesn't depend on the fit height, so the squeezed
-	// layout's columns line up with whole's: keep only the log's host column
-	// squeezed and give every other column back its full height.
+	// Column membership doesn't depend on the fit height, so only the log's
+	// host column stays squeezed; the rest get their full height back.
 	squeezed := m.applyLayoutFit(max(full-minLogBandH, 0))
 	cols, h := m.tileLog(squeezed, full)
 	if h < 0 {
@@ -727,10 +668,9 @@ func (m Model) applyGrid() ([]column, int) {
 	return cols, h
 }
 
-// tileLog appends the activity log's box to whichever column of cols has the
-// most room left within availH (the rightmost on a tie, keeping it clear of
-// the header column), sized to fill that room. It returns the layout and the
-// log's visible line count, or cols untouched and -1 when no column has
+// tileLog appends the log's box to the column with the most room left within
+// availH (rightmost on a tie, away from the header), sized to fill it. Returns
+// the log's visible line count, or cols untouched and -1 when no column has
 // minLogBandH to spare.
 func (m Model) tileLog(cols []column, availH int) ([]column, int) {
 	best, room := -1, 0
@@ -749,17 +689,16 @@ func (m Model) tileLog(cols []column, availH int) ([]column, int) {
 	return cols, room - 3 // 2 border + 1 header
 }
 
-// logPanelContentHeight is how many log lines are visible at once; see
-// applyGrid. Shared by the renderer (hides the panel on -1) and the
-// scroll-key handler (keyLog/logScrollMax in model.go) so scrolling never
-// outruns what's drawn.
+// logPanelContentHeight is how many log lines are visible (-1 hides the log).
+// Shared by the renderer and the scroll handler so scrolling never outruns
+// what's drawn.
 func (m Model) logPanelContentHeight() int {
 	_, h := m.applyGrid()
 	return h
 }
 
-// currentLayout picks the layout for whichever screen is active, so the
-// width/height lookups used while syncing tables match what the view renders.
+// currentLayout is the active screen's layout, so table sizing matches what
+// the view renders.
 func (m Model) currentLayout() []column {
 	switch m.state {
 	case stateApplying, stateDone:
@@ -789,7 +728,7 @@ func (m Model) panelWidth(src string) int {
 	return max(m.width, 1)
 }
 
-// panelTotalHeight is the bordered height (rows incl. border) of one panel.
+// panelTotalHeight is the bordered height of src's panel.
 func (m Model) panelTotalHeight(src string) int {
 	if box, ok := m.panelBoxFor(src); ok {
 		return box.h
@@ -797,9 +736,9 @@ func (m Model) panelTotalHeight(src string) int {
 	return m.selectAvailHeight()
 }
 
-// panelContentLines is the number of content lines each panel (in panels()
-// order) wants, excluding its border and header: the backend's update count, or
-// a single line for a checking, errored, or up-to-date panel.
+// panelContentLines is how many content lines each panel wants, excluding
+// border and header: its update count, or 1 for a checking, errored, or
+// up-to-date panel.
 func (m Model) panelContentLines() []int {
 	ps := m.panels()
 	out := make([]int, len(ps))
@@ -815,10 +754,9 @@ func (m Model) panelContentLines() []int {
 	return out
 }
 
-// panelRows splits a panel's content area (contentH lines, header already
-// excluded) into the row capacity and whether the scroll status line is
-// shown. The status line is reserved only when the list overflows and there's
-// room for at least one row alongside it.
+// panelRows splits a panel's content area (header excluded) into row capacity
+// and whether the scroll status line is shown — only when the list overflows
+// and at least one row still fits beside it.
 func panelRows(rowCount, contentH int) (rowCap int, showStatus bool) {
 	if rowCount > contentH && contentH >= 2 {
 		return contentH - 1, true
@@ -826,26 +764,22 @@ func panelRows(rowCount, contentH int) (rowCap int, showStatus bool) {
 	return contentH, false
 }
 
-// panelInnerWFor is the inner (content) width of src's panel: its assigned
-// (bordered) width minus the two border columns. Mirrors the innerW computed in
-// renderPanel, but reads the width from the hybrid layout so a tiled (narrow)
-// panel is sized to its column, not the full terminal.
+// panelInnerWFor is src's panel width minus its border. Mirrors renderPanel's
+// innerW, but sized to the panel's column rather than the full terminal.
 func (m Model) panelInnerWFor(src string) int {
 	return max(m.panelWidth(src)-2, 8)
 }
 
-// panelContentWFor is the writable width inside src's panel: the inner width less
-// the left gutter. Tables and columns are sized to this; the gutter is added back
-// when the lines are assembled.
+// panelContentWFor is the writable width inside src's panel, less the gutter.
 func (m Model) panelContentWFor(src string) int {
 	return max(m.panelInnerWFor(src)-panelGutter, 4)
 }
 
-// panelRowsFor returns how many package rows fit in a panel's content area and
-// whether the scroll status line is shown (mirrors renderPanel's accounting).
+// panelRowsFor is panelRows for src's panel, mirroring renderPanel's
+// accounting.
 func (m Model) panelRowsFor(src string) (rowCap int, showStatus bool) {
-	innerH := max(m.panelTotalHeight(src)-2, 1) // minus top/bottom border
-	contentH := max(innerH-1, 1)                // minus header
+	innerH := max(m.panelTotalHeight(src)-2, 1)
+	contentH := max(innerH-1, 1)
 	return panelRows(len(m.sourceRows(src)), contentH)
 }
 
@@ -858,10 +792,9 @@ func (m Model) focusedSource() string {
 	return ""
 }
 
-// tableFor returns the persistent table.Model backing src's panel, creating
-// it on first use. The table owns the panel's cursor + scroll; spruce renders
-// each row itself into a single full-width column, so Cell/Selected styles
-// are no-ops — all styling lives in the rendered row.
+// tableFor returns the table.Model backing src's panel, creating it on first
+// use. The table owns cursor + scroll; rows are pre-rendered into one
+// full-width column, so its Cell/Selected styles are no-ops.
 func (m *Model) tableFor(src string) *table.Model {
 	if t, ok := m.tables[src]; ok {
 		return t
@@ -877,9 +810,9 @@ func (m *Model) tableFor(src string) *table.Model {
 	return &t
 }
 
-// syncTable refreshes src's table to match the current rows, selection, focus and
-// layout: it sizes the table to the panel and rebuilds every row (so the ▶ marker
-// and checkboxes track state). Called whenever any of those change.
+// syncTable resizes src's table to its panel and rebuilds every row so the
+// cursor marker and checkboxes track state. Call after any rows, selection,
+// focus, or layout change.
 func (m *Model) syncTable(src string) {
 	if src == "" {
 		return
@@ -893,18 +826,15 @@ func (m *Model) syncTable(src string) {
 	t.SetHeight(rowCap + 1) // +1 for the table's (blank) header line
 
 	rs := m.sourceRows(src)
-	// A table synced while its backend still had 0 rows gets its cursor driven
-	// to -1 by bubbles' SetRows underflow and never lifted back, which clips
-	// the last row until the user navigates. Restore it once rows exist.
+	// Syncing with 0 rows drives the cursor to -1 (bubbles' SetRows underflow),
+	// which clips the last row until the user navigates. Restore it.
 	if t.Cursor() < 0 && len(rs) > 0 {
 		t.SetCursor(0)
 	}
 	focused := src == m.focusedSource()
 	cur := t.Cursor()
-	// Size the columns so they line up. A full-width (wide) panel sizes from every
-	// backend's rows, since all wide panels share one inner width and stack down
-	// the screen; a tiled (narrow) panel is its own separate box, so it sizes from
-	// just its own rows at its own column width.
+	// Full-width panels stack and share one width, so they size columns from
+	// every backend's rows to line up; a tiled panel sizes from its own rows.
 	colRows := m.rows
 	if m.panelWidth(src) < m.width {
 		colRows = m.sourceRows(src)
@@ -917,8 +847,8 @@ func (m *Model) syncTable(src string) {
 	t.SetRows(rows)
 }
 
-// syncAllPanels clamps focus and resyncs every panel's table; used after a resize
-// or when results stream in (a growing panel reflows the whole stack's heights).
+// syncAllPanels clamps focus and resyncs every table — needed after a resize
+// or new results, since one growing panel reflows every panel's height.
 func (m *Model) syncAllPanels() {
 	if m.focus >= len(m.panels()) {
 		m.focus = 0
@@ -928,9 +858,8 @@ func (m *Model) syncAllPanels() {
 	}
 }
 
-// renderPanel draws one backend's box at the given total size. Content lines are
-// each padded to the inner width and counted exactly so the rounded border wraps
-// to (totalW × totalH) precisely, keeping the grid aligned.
+// renderPanel draws one backend's box at exactly totalW × totalH: every
+// content line is padded and counted so the grid stays aligned.
 func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) string {
 	innerW := max(totalW-2, 8)
 	innerH := max(totalH-2, 1)
@@ -947,7 +876,7 @@ func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) 
 	checking := m.checking[src]
 	errText, errored := m.errs[src]
 
-	// Header: "SYSTEM  3/210"; while checking, a spinner stands in for the count.
+	// While checking, a spinner stands in for the count.
 	right := fmt.Sprintf(" %d/%d", sel, len(rs))
 	if checking {
 		right = " " + m.spinner.View()
@@ -963,16 +892,14 @@ func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) 
 	case errored:
 		fillCentered(&lines, contentH, contentW, errStyle.Render(truncate("✗ "+errText, max(contentW-2, 1))))
 	case len(rs) == 0:
-		// Detected but nothing to upgrade: show the box with a reassuring note.
 		fillCentered(&lines, contentH, contentW, okStyle.Render("Everything up-to-date!"))
 	default:
 		rowCap, showStatus := panelRows(len(rs), contentH)
-		m.syncTable(src) // size the table + rebuild rows (cursor marker, checkboxes)
+		m.syncTable(src)
 		t := m.tableFor(src)
 
-		// table.View() is a (blank) header line + its viewport; drop the header and
-		// keep exactly rowCap content lines, padding short lists as the manual
-		// renderer did so the border wraps to an exact size.
+		// table.View() is a blank header line + viewport; drop the header and
+		// keep exactly rowCap lines so the border wraps to an exact size.
 		tv := strings.Split(t.View(), "\n")
 		var body []string
 		if len(tv) > 1 {
@@ -987,8 +914,8 @@ func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) 
 		lines = append(lines, body[:rowCap]...)
 
 		if showStatus {
-			// The table's viewport hides its scroll offset, so approximate the
-			// hidden-above / hidden-below counts from the cursor and capacity.
+			// The table hides its scroll offset, so approximate the hidden
+			// counts from the cursor and capacity.
 			cur := t.Cursor()
 			maxOff := max(len(rs)-rowCap, 0)
 			above := min(max(cur-(rowCap-1), 0), maxOff)
@@ -998,24 +925,20 @@ func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) 
 		}
 	}
 
-	// Add the left gutter back to every content line so each is exactly innerW.
 	for i := range lines {
 		lines[i] = indent(lines[i])
 	}
 
-	// While checking, draw a gradient border whose phase rotates each tick;
-	// otherwise a solid border in the backend's own color, brightening to the
-	// accent when focused.
+	// While checking, the gradient border rotates each tick.
 	if checking {
 		return gradientBox(lines, innerW, innerH, float64(m.tick)*0.03)
 	}
 	return solidBox(lines, focused, m.sourceColor(src))
 }
 
-// solidBox wraps content lines in a border that keeps the backend's own color
-// in every state: the focused panel keeps full color + a thick border, while
-// unfocused panels dim their color and keep the lighter rounded border. A
-// backend with no color falls back to the accent (focused) or dim (unfocused).
+// solidBox borders content in the backend's color: full color and a thick
+// border when focused, dimmed and rounded otherwise. No color falls back to
+// the accent (focused) or dim (unfocused).
 func solidBox(content []string, focused bool, color string) string {
 	style := lipgloss.NewStyle()
 	switch {
@@ -1031,9 +954,8 @@ func solidBox(content []string, focused bool, color string) string {
 	return style.Render(strings.Join(content, "\n"))
 }
 
-// dimColor mutes a hex color for an unfocused panel's border: mostly drops
-// saturation and only lightly darkens, so the hue stays identifiable instead
-// of muddying toward the background. A color that won't parse is unchanged.
+// dimColor mutes a hex color mostly via saturation, only lightly darkening, so
+// the hue stays identifiable. An unparseable color is returned unchanged.
 func dimColor(hex string) string {
 	c, err := colorful.Hex(hex)
 	if err != nil {
@@ -1043,11 +965,8 @@ func dimColor(hex string) string {
 	return colorful.Hsl(h, s*0.5, l*0.85).Clamped().Hex()
 }
 
-// renderColumns draws the column layout: each column is a vertical stack of
-// panels, and the columns are joined side by side (top-aligned) with a blank gap
-// column between them. A shorter column is padded below by the horizontal join,
-// so the app canvas shows through beneath it. header, when non-empty, is
-// stacked above column 0's panels.
+// renderColumns joins the columns side by side, top-aligned, with header (when
+// non-empty) stacked above column 0.
 func (m Model) renderColumns(cols []column, header string, render func(box panelBox) string) string {
 	gapCol := strings.Repeat(" ", colGap)
 	parts := make([]string, 0, len(cols)*2-1)
@@ -1069,7 +988,7 @@ func (m Model) renderColumns(cols []column, header string, render func(box panel
 
 // gradientBox wraps content (exactly innerH lines, each innerW wide) in a
 // rounded border whose color sweeps the palette around the perimeter. phase
-// (in palette-loops) rotates the gradient; advance it over time to animate.
+// (in palette loops) rotates it; advance it over time to animate.
 func gradientBox(content []string, innerW, innerH int, phase float64) string {
 	w, h := innerW+2, innerH+2
 	perim := 2*w + 2*(h-2)
@@ -1101,17 +1020,17 @@ func gradientBox(content []string, innerW, innerH int, phase float64) string {
 	return b.String()
 }
 
-// perimIndex maps a border cell to its clockwise position around the perimeter,
-// starting at the top-left corner, so adjacent cells get adjacent gradient stops.
+// perimIndex maps a border cell to its clockwise perimeter position from the
+// top-left corner.
 func perimIndex(row, col, w, h int) int {
 	switch {
-	case row == 0: // top edge, left → right
+	case row == 0:
 		return col
-	case col == w-1: // right edge, top → bottom (corners counted in top/bottom)
+	case col == w-1: // corners are counted in top/bottom
 		return w + (row - 1)
-	case row == h-1: // bottom edge, right → left
+	case row == h-1:
 		return w + (h - 2) + (w - 1 - col)
-	default: // left edge, bottom → top
+	default:
 		return 2*w + (h - 2) + ((h - 2) - row)
 	}
 }
@@ -1120,7 +1039,7 @@ func perimIndex(row, col, w, h int) int {
 // blending in HCL space for an even sweep.
 func loopColor(t float64) colorful.Color {
 	n := len(gradPalette)
-	t -= math.Floor(t) // wrap to [0,1)
+	t -= math.Floor(t)
 	x := t * float64(n)
 	i := int(x) % n
 	j := (i + 1) % n
@@ -1138,8 +1057,7 @@ func (m Model) renderPanelRow(r row, isCursor bool, nameW, curW, newW, sizeW int
 	}
 	name := padRight(truncate(r.update.Name, nameW), nameW)
 	cur := padRight(truncate(displayVersion(r.update.CurrentVersion), curW), curW)
-	// Pad nv to the column width too: an unpadded new-version shifts the size
-	// column and (pin) badge left on rows with shorter versions.
+	// Pad nv too, or shorter versions shift the size column and badge left.
 	nv := padRight(truncate(displayVersion(r.update.NewVersion), newW), newW)
 
 	line := fmt.Sprintf("%s%s %s  %s%s%s",
@@ -1153,9 +1071,8 @@ func (m Model) renderPanelRow(r row, isCursor bool, nameW, curW, newW, sizeW int
 	return line
 }
 
-// panelColumns sizes the name / current / new / size columns to fit innerW,
-// sized from the data but capped so the row never overflows the panel. The size
-// column is dropped when there isn't room for it alongside a readable name.
+// panelColumns sizes the name / current / new / size columns from the data,
+// capped so the row never overflows innerW.
 func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 	const overhead = 2 + 3 + 1 + 2 + 3 // cursor, check, space, gap, " → "
 	pinSlack := 0
@@ -1178,10 +1095,8 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 			pinSlack = 6 // " (pin)"
 		}
 	}
-	// Cap version columns: flatpak versions can carry a " (commit)" suffix, but
-	// the name is what identifies the package, so we keep these bounded and let
-	// the shrink loop below trim them before the name. The data-driven width
-	// means short versions still stay compact.
+	// Cap version columns: flatpak versions can carry a " (commit)" suffix,
+	// and the name is what identifies the package.
 	curW = min(curW, 18)
 	newW = min(newW, 18)
 	sizeW = min(sizeW, 9)
@@ -1194,9 +1109,8 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 	}
 	avail := max(innerW-overhead-pinSlack, 6)
 
-	// Shrink to fit, dropping the least-missed information first: the size
-	// column, then the version columns down to a usable floor, and only then
-	// the name. This keeps package names readable on narrow panels.
+	// Shrink the least-missed information first: size, then versions down to a
+	// usable floor, and only then the name.
 	for nameW+curW+newW+sizeCol() > avail {
 		switch {
 		case sizeW > 0:
@@ -1214,14 +1128,13 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 		case nameW > 4:
 			nameW--
 		default:
-			return nameW, curW, newW, sizeW // can't shrink further
+			return nameW, curW, newW, sizeW
 		}
 	}
 	return nameW, curW, newW, sizeW
 }
 
-// viewReviewing keeps the Selecting grid as a backdrop and floats a small
-// confirmation modal over it, summarizing how much will change per backend.
+// viewReviewing floats the review modal over the Selecting grid.
 func (m Model) viewReviewing() string {
 	backdrop := m.viewSelecting()
 	modal := m.reviewModal()
@@ -1234,8 +1147,8 @@ func (m Model) viewReviewing() string {
 	return lipgloss.NewCompositor(bg, fg).Render()
 }
 
-// viewConfirmInstall floats the single-package install confirmation (the (i)
-// flow) over the Selecting grid, reusing the review-modal layering.
+// viewConfirmInstall floats the single-package install confirmation over the
+// Selecting grid.
 func (m Model) viewConfirmInstall() string {
 	backdrop := m.viewSelecting()
 	modal := m.installModal()
@@ -1248,8 +1161,7 @@ func (m Model) viewConfirmInstall() string {
 	return lipgloss.NewCompositor(bg, fg).Render()
 }
 
-// viewBrewAsk floats the brew ask-mode consent dialog over the Selecting grid,
-// reusing the review-modal layering.
+// viewBrewAsk floats the brew ask-mode consent dialog over the Selecting grid.
 func (m Model) viewBrewAsk() string {
 	backdrop := m.viewSelecting()
 	modal := m.brewAskModal()
@@ -1262,8 +1174,8 @@ func (m Model) viewBrewAsk() string {
 	return lipgloss.NewCompositor(bg, fg).Render()
 }
 
-// brewAskModal explains that brew wants to confirm each install/upgrade, and
-// offers to answer on the user's behalf — once, or permanently via config.
+// brewAskModal offers to answer brew's per-install confirmations on the user's
+// behalf — once, or permanently via config.
 func (m Model) brewAskModal() string {
 	body := []string{
 		titleStyle.Render("Homebrew wants to confirm installs"),
@@ -1283,8 +1195,7 @@ func (m Model) brewAskModal() string {
 		Render(content)
 }
 
-// viewManageBackends floats the manage-backends screen over the Selecting
-// grid, reusing the review-modal layering.
+// viewManageBackends floats the manage-backends modal over the Selecting grid.
 func (m Model) viewManageBackends() string {
 	backdrop := m.viewSelecting()
 	modal := m.manageBackendsModal()
@@ -1297,9 +1208,8 @@ func (m Model) viewManageBackends() string {
 	return lipgloss.NewCompositor(bg, fg).Render()
 }
 
-// manageBackendsModal lists every detected backend with its ignored/active
-// state, cursor-highlighted, so the user can opt a backend out of every
-// future check (or bring one back in).
+// manageBackendsModal lists every detected backend with its ignored state, so
+// the user can opt one out of future checks (or back in).
 func (m Model) manageBackendsModal() string {
 	body := []string{
 		titleStyle.Render("Manage backends"),
@@ -1333,8 +1243,8 @@ func (m Model) manageBackendsModal() string {
 		Render(content)
 }
 
-// installModal is the floating confirmation box for installing just the hovered
-// package: backend, name, version transition, and download size.
+// installModal is the confirmation box for installing just the hovered
+// package.
 func (m Model) installModal() string {
 	body := []string{titleStyle.Render("Install this package?") + m.dryRunBadge(), ""}
 	if m.installTarget == nil {
@@ -1363,10 +1273,9 @@ func (m Model) installModal() string {
 		Render(content)
 }
 
-// planLines renders the resolved-Plan section shared by both confirm modals: a
-// spinner while plans resolve, then any backend Notes (e.g. brew's pulled-in
-// dependents). Returns nil when there's nothing to show, so callers can append
-// it unconditionally. The leading blank keeps it spaced from the summary above.
+// planLines renders the confirm modals' Plan section: a spinner while plans
+// resolve, then any backend Notes. Returns nil when there's nothing to show,
+// so callers can append it unconditionally.
 func (m Model) planLines() []string {
 	if m.planning {
 		return []string{"", dimStyle.Render(m.spinner.View() + " resolving dependencies…")}
@@ -1380,9 +1289,8 @@ func (m Model) planLines() []string {
 	if len(notes) == 0 {
 		return nil
 	}
-	// Notes (e.g. npm's root-owned-prefix warning) can run much longer than the
-	// rest of the modal, so wrap to a fixed reading width rather than letting
-	// the box grow past the terminal edge.
+	// Notes (e.g. npm's root-owned-prefix warning) can be long; wrap them so the
+	// box doesn't grow past the terminal edge.
 	maxW := min(modalNoteWidth, max(m.width-8, 20))
 	out := []string{""}
 	for _, n := range notes {
@@ -1396,8 +1304,7 @@ func (m Model) planLines() []string {
 // modalNoteWidth is the wrap width for review/install modal Notes.
 const modalNoteWidth = 60
 
-// reviewModal is the floating confirmation box: one line per backend with its
-// count, a total, and the confirm/cancel hint.
+// reviewModal is the apply confirmation box: per-backend counts and a total.
 func (m Model) reviewModal() string {
 	sel := m.selectionByBackend()
 
@@ -1449,7 +1356,7 @@ func (m Model) reviewModal() string {
 		Render(content)
 }
 
-// dryRunBadge returns a " DRY RUN" tag for the headers when simulating.
+// dryRunBadge is a "DRY RUN" header tag when simulating.
 func (m Model) dryRunBadge() string {
 	if !m.dryRun {
 		return ""
@@ -1464,8 +1371,7 @@ func plural(n int) string {
 	return "s"
 }
 
-// orderedSources returns the backend names in first-appearance order, so views
-// that group by source render in a stable order (maps don't).
+// orderedSources returns backend names in first-appearance order in rows.
 func (m Model) orderedSources() []string {
 	seen := map[string]bool{}
 	var out []string
@@ -1478,20 +1384,14 @@ func (m Model) orderedSources() []string {
 	return out
 }
 
-// viewApplying mirrors the Selecting layout: one panel per backend being
-// applied, each showing its live status, a progress bar, and its own scrolling
-// output — so nothing is collapsed into a single fast-scrolling black box.
+// viewApplying mirrors the Selecting layout: one panel per applied backend,
+// each with its own status, progress bar, and output.
 func (m Model) viewApplying() string {
 	srcs := m.appliedSources()
 	if len(srcs) == 0 {
 		return dimStyle.Render("Nothing to apply.") + "\n\n" + helpRow(m.width, []key.Binding{m.keys.QuitDone})
 	}
 
-	// Each apply panel is sized to the number of packages it's applying, plus
-	// room for the full (wrapped) error text when that backend has failed — a
-	// failed backend is forced full-width (applyLayout) so the reason isn't buried.
-	// The activity log tiles in as one more box (logSrc) wherever the grid has
-	// the most room — see applyGrid.
 	grid := m.renderColumns(m.applyLayout(), m.headerBox(), func(box panelBox) string {
 		if box.src == logSrc {
 			return m.renderGlobalLogPanel(box.w, box.h)
@@ -1524,8 +1424,7 @@ func (m Model) viewApplying() string {
 	return b.String()
 }
 
-// appliedSources is the set of backends in this apply run — those with a
-// selection — in stable display order.
+// appliedSources is the backends in this apply run, in display order.
 func (m Model) appliedSources() []string {
 	sel := m.applying
 	var out []string
@@ -1548,20 +1447,18 @@ const (
 	statFetched // downloaded, waiting for a staged backend's install stage
 )
 
-// pkgRowStatus classifies the package at index i in the (ordered) selection,
-// from whatever the backend has reported. Check order matters: a completed
-// count wins over the live "active item" so a just-finished package doesn't
-// flicker back to active. The seen-set covers backends (PackageKit) that
-// report by name without ever emitting EventItemDone.
+// pkgRowStatus classifies the package at index i in the selection. Check order
+// matters: completion wins over the live active item so a just-finished
+// package doesn't flicker back to active. The seen-set covers PackageKit,
+// which never emits EventItemDone.
 func pkgRowStatus(i int, name string, st *srcState) pkgStat {
 	if st == nil {
 		return statPending
 	}
 	switch {
-	// Checked first: st.done is a simple counter, not an index, so once later
-	// items succeed it can overtake an earlier item that individually failed —
-	// failedItems must win over both the count-based and finished-wide checks
-	// below, or a package that errored out reads back as done.
+	// Checked first: st.done is a counter, not an index, so later successes
+	// can overtake an earlier failure — failedItems must win or a package that
+	// errored reads back as done.
 	case st.failedItems[name]:
 		return statFailed
 	case st.finished && !st.failed:
@@ -1583,8 +1480,8 @@ func pkgRowStatus(i int, name string, st *srcState) pkgStat {
 	return statPending
 }
 
-// activeRow is the index the panel scrolls to keep in view: the package being
-// worked on now, by name if known, else the next one by completed count.
+// activeRow is the index the panel keeps in view: the active package by name
+// if known, else the next one by completed count.
 func activeRow(pkgs []core.Update, st *srcState) int {
 	if st == nil {
 		return 0
@@ -1602,10 +1499,8 @@ func activeRow(pkgs []core.Update, st *srcState) int {
 	return max(len(pkgs)-1, 0)
 }
 
-// renderApplyPanel draws one backend's live apply box: a header with a
-// done/total count, every selected package with a live status icon, and an
-// overall progress bar pinned to the bottom. The border animates while
-// working, turns green when finished and red when failed.
+// renderApplyPanel draws one backend's live apply box: every selected package
+// with a status icon and an overall progress bar pinned to the bottom.
 func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	innerW := max(totalW-2, 8)
 	innerH := max(totalH-2, 1)
@@ -1634,9 +1529,8 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 
 	body := make([]string, 0, contentH)
 
-	// Failed apply: show the package list, then the full word-wrapped error
-	// beneath it. The panel was sized (viewApplying) to fit the wrapped text, so
-	// the whole reason is legible instead of clipped to a single bottom line.
+	// Failed apply: the package list, then the full wrapped error (the layout
+	// sized the panel to fit it).
 	if st != nil && st.failed && st.errText != "" {
 		barW := applyBarWidth(contentW)
 		nameW, newW := m.applyColWidthsFor(src)
@@ -1644,7 +1538,7 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 			body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, newW, barW, contentW), contentW))
 		}
 		if len(body) < contentH {
-			body = append(body, padRight("", contentW)) // spacer above the error
+			body = append(body, padRight("", contentW))
 		}
 		for _, l := range wrapLines("✗ "+st.errText, contentW) {
 			if len(body) >= contentH {
@@ -1662,8 +1556,7 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 		return solidBoxColor(lines, colErr)
 	}
 
-	// Reserve the last line for the overall progress bar (or an error message),
-	// plus a blank spacer above it so the bar doesn't crowd the table.
+	// Reserve the last line for the progress bar, plus a spacer above it.
 	barH := 0
 	if contentH >= 2 {
 		barH = 1
@@ -1675,9 +1568,6 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	listH := contentH - barH - spacerH
 
 	// The package list, scrolled so the active item stays in view.
-	// Reserve a per-row bar column, dropping it on narrow panels so the columns
-	// keep today's behaviour when there's no room. The column widths are sized
-	// once across every backend's packages so they line up down the whole stack.
 	barW := applyBarWidth(contentW)
 	nameW, newW := m.applyColWidthsFor(src)
 	offset := 0
@@ -1722,12 +1612,10 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	}
 	lines = append(lines, body[:contentH]...)
 
-	// Add the left gutter back to every content line so each is exactly innerW.
 	for i := range lines {
 		lines[i] = indent(lines[i])
 	}
 
-	// Border color reflects state; animate the gradient while still working.
 	switch {
 	case st != nil && st.failed:
 		return solidBoxColor(lines, colErr)
@@ -1740,12 +1628,9 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	}
 }
 
-// renderGlobalLogPanel draws the cross-backend activity log, tiled into the
-// panel grid like any backend's panel (see applyGrid): a chronological feed of every EventError/EventPrompt/EventLog
-// across all backends, tagged by source — or, with logFailuresOnly toggled on
-// (keys.LogFilter), just the EventError lines. Scrolls via keyLog/logScroll
-// (model.go); the header's right-hand note shows the filter and how far back
-// it's scrolled.
+// renderGlobalLogPanel draws the activity log: a chronological feed of every
+// backend's EventError/EventPrompt/EventLog, tagged by source, or only errors
+// with logFailuresOnly.
 func (m Model) renderGlobalLogPanel(totalW, totalH int) string {
 	innerW := max(totalW-2, 8)
 	innerH := max(totalH-2, 1)
@@ -1782,10 +1667,8 @@ func (m Model) renderGlobalLogPanel(totalW, totalH int) string {
 	return solidBoxColor(lines, colHelp)
 }
 
-// renderApplyRow draws one package line in an apply panel: a status icon, the
-// name, and its version bump (the static size column is dropped during apply
-// — see applyColumns). The active row carries a spinner and a live note
-// (phase + downloaded/size + percent), bounded to innerW.
+// renderApplyRow draws one package line in an apply panel. The active row
+// carries a spinner and a live note, bounded to innerW.
 func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, barW, innerW int) string {
 	status := pkgRowStatus(i, u.Name, st)
 	// Before any package goes active, the transaction may already be working
@@ -1808,22 +1691,17 @@ func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, b
 		icon = dimStyle.Render("○")
 	}
 
-	// Only the target version is shown here: the review screen already showed
-	// cur → new, and real-world names/versions are long enough that the extra
-	// column starves the progress bar and the live note.
+	// Only the target version: the review screen already showed cur → new,
+	// and the extra column would starve the progress bar and live note.
 	name := padRight(truncate(u.Name, nameW), nameW)
 	// Pad nv so the per-row bar doesn't shift on shorter versions.
 	nv := padRight(truncate(displayVersion(u.NewVersion), newW), newW)
 	line := fmt.Sprintf("%s %s  %s", icon, name, dimStyle.Render(nv))
 
-	// A per-row download bar that fills as the package downloads and stays full
-	// once it's done, so the list reads as a wall of progress filling top-to-bottom.
 	if barW > 0 {
 		line += "  " + rowProgressBar(rowFraction(status, u.Name, st), barW, status)
 	}
 
-	// Annotate the in-flight package with what it's doing right now, truncated to
-	// the width left in the panel so the styled note never overflows the border.
 	note := ""
 	switch {
 	case status == statActive && st != nil:
@@ -1832,7 +1710,7 @@ func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, b
 		note = st.status
 	}
 	if note != "" {
-		// "  · " is 4 visible cols of overhead before the (truncatable) note.
+		// 4 = "  · "
 		if avail := innerW - lipgloss.Width(line) - 4; avail > 0 {
 			line += "  " + dimStyle.Render("· "+truncate(note, avail))
 		}
@@ -1840,10 +1718,9 @@ func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, b
 	return line
 }
 
-// applyActiveNote describes what the active package is doing: its phase, and
-// — when the backend reports numeric progress and the size is known — the
-// live downloaded/size and percent. With no numeric progress (brew/flatpak
-// report phase only) it falls back to just the phase, never a misleading 0%.
+// applyActiveNote is the active package's phase plus, when the backend reports
+// numeric progress, downloaded/size and percent. Without numeric progress
+// (brew/flatpak) it's just the phase, never a misleading 0%.
 func applyActiveNote(u core.Update, st *srcState) string {
 	note := st.phase
 	frac := clamp01(stFraction(st))
@@ -1859,9 +1736,8 @@ func applyActiveNote(u core.Update, st *srcState) string {
 	return strings.TrimSpace(note + " " + pct)
 }
 
-// applyBottomLine is the panel's summary footer: an error when failed, a done
-// note (with elapsed time) when finished, otherwise an overall progress bar with
-// a downloaded/total · rate · ETA cluster on the right when sizes are known.
+// applyBottomLine is the panel's footer: an error, a done note, or the overall
+// progress bar with a size/rate/ETA cluster when sizes are known.
 func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac float64, totalBytes int64, w int) string {
 	switch {
 	case st != nil && st.failed:
@@ -1870,8 +1746,7 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 		summary := fmt.Sprintf("%d upgraded", done)
 		note := okStyle.Render("✓ done (" + summary + ")")
 		if n := len(st.failedItems); n > 0 {
-			// done already excludes failedItems (see renderApplyPanel), so the two
-			// counts are disjoint — together they account for every selected item.
+			// done already excludes failedItems, so the counts are disjoint.
 			note = okStyle.Render("done ("+summary+", ") +
 				errStyle.Render(fmt.Sprintf("%d failed", n)) + okStyle.Render(")")
 		}
@@ -1880,9 +1755,8 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 		}
 		return note
 	default:
-		// Silent prep phase: the backend has started but emitted no progress yet
-		// (dnf5 spends seconds on metadata/depsolve before its first signal). Show
-		// that it's working rather than a frozen 0% bar — the header timer is live.
+		// Silent prep phase (dnf5 spends seconds on metadata/depsolve before its
+		// first signal): show a spinner rather than a frozen 0% bar.
 		if st != nil && !st.finished && st.item == "" && done == 0 && frac == 0 {
 			label := st.status
 			if label == "" {
@@ -1895,8 +1769,7 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 		if st != nil && (st.dlFrac != nil || st.hasOverall) {
 			right = stagedCluster(pkgs, st, totalBytes)
 		}
-		// In a narrow panel there's no room for both; keep the full-width bar and
-		// drop the cluster (the header still carries the elapsed timer).
+		// In a narrow panel, drop the cluster; the header still has the timer.
 		const minBar = 8
 		if right != "" && lipgloss.Width(right)+2+minBar > w {
 			right = ""
@@ -1913,10 +1786,9 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 	}
 }
 
-// rateETA renders a "64.0 MB/142 MB · 1.2 MB/s · ETA 0:15" cluster from the
-// download size and elapsed time. Returns "" when no size is known — the live
-// elapsed timer in the header carries the timing in that case. The rate is an
-// estimate: progress is item-weighted, not byte-exact, for most backends.
+// rateETA renders a "64.0 MB/142 MB · 1.2 MB/s · ETA 0:15" cluster, or "" when
+// no size is known. The rate is an estimate: most backends' progress is
+// item-weighted, not byte-exact.
 func rateETA(st *srcState, frac float64, totalBytes int64) string {
 	if st == nil || totalBytes <= 0 {
 		return ""
@@ -1960,9 +1832,8 @@ func stagedCluster(pkgs []core.Update, st *srcState, totalBytes int64) string {
 	return strings.Join(parts, sepTight)
 }
 
-// applyBarWidth is the per-row progress-bar column width for an apply panel of
-// the given content width; 0 on panels too narrow to spare the room. "+2" (used
-// by callers) is the leading gap before the bar.
+// applyBarWidth is the per-row progress-bar width, or 0 on panels too narrow
+// to spare it. Callers add 2 for the leading gap.
 func applyBarWidth(contentW int) int {
 	if contentW >= 48 {
 		return clampInt(contentW/5, 10, 18)
@@ -1970,10 +1841,9 @@ func applyBarWidth(contentW int) int {
 	return 0
 }
 
-// applyColWidthsFor sizes src's apply-panel name / new-version columns.
-// A full-width (wide) panel sizes across every backend's packages so the columns
-// line up down the stack; a tiled (narrow) panel — its own separate box — sizes
-// from just its own packages at its own column width.
+// applyColWidthsFor sizes src's apply-panel columns. Full-width panels size
+// across every backend's packages so columns line up down the stack; a tiled
+// panel sizes from its own.
 func (m Model) applyColWidthsFor(src string) (nameW, newW int) {
 	contentW := m.panelContentWFor(src)
 	colW := contentW
@@ -1992,11 +1862,8 @@ func (m Model) applyColWidthsFor(src string) (nameW, newW int) {
 	return applyColumns(pkgs, colW)
 }
 
-// applyColumns sizes the name / new-version columns for an apply panel,
-// reserving room for the leading status icon. The apply view is deliberately
-// narrower than the selection panels: no current version and no static size
-// (the active row's live note carries download progress), with both columns
-// capped so the per-row bar and note keep room even with long distro versions.
+// applyColumns sizes an apply panel's name / new-version columns, capped so
+// the per-row bar and note keep room even with long distro versions.
 func applyColumns(pkgs []core.Update, innerW int) (nameW, newW int) {
 	const overhead = 1 + 1 + 2 // icon, space, gap
 	for _, u := range pkgs {
@@ -2036,9 +1903,9 @@ func clampInt(v, lo, hi int) int {
 	return min(max(v, lo), hi)
 }
 
-// formatBytes renders a byte count in SI units (B/kB/MB/GB/…) via go-humanize,
-// matching how the package managers print download sizes. Zero or negative
-// renders empty so callers can omit unknown sizes (humanize.Bytes(0) is "0 B").
+// formatBytes renders a byte count in SI units, matching how the package
+// managers print sizes. Zero or negative renders empty so callers can omit
+// unknown sizes.
 func formatBytes(n int64) string {
 	if n <= 0 {
 		return ""
@@ -2058,7 +1925,7 @@ func formatDuration(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }
 
-// padLeft right-aligns s to a display width of w (width-aware).
+// padLeft right-aligns s to a display width of w.
 func padLeft(s string, w int) string {
 	if d := w - lipgloss.Width(s); d > 0 {
 		return strings.Repeat(" ", d) + s
@@ -2066,10 +1933,7 @@ func padLeft(s string, w int) string {
 	return s
 }
 
-// progressBar renders a [████░░░░] bar of the given width for fraction f, using
-// the bubbles progress component. The fill color reflects state (accent active,
-// green finished, red failed) and the empty track stays dim, matching the look
-// the hand-rolled bar had.
+// progressBar renders an overall bar for fraction f, colored by st's state.
 func progressBar(f float64, w int, st *srcState) string {
 	fill := colAccent
 	switch {
@@ -2081,11 +1945,10 @@ func progressBar(f float64, w int, st *srcState) string {
 	return coloredBar(f, w, fill)
 }
 
-// rowProgressBar draws one apply row's bar, colored by that row's status —
-// dim while pending, accent while downloading, green once done, red on
-// failure — wrapped in dim brackets so per-row bars read as distinct units.
+// rowProgressBar draws one apply row's bar, colored by its status and wrapped
+// in dim brackets so per-row bars read as distinct units.
 func rowProgressBar(f float64, w int, status pkgStat) string {
-	fill := colDim // pending: dim, reads as an empty/idle track
+	fill := colDim
 	switch status {
 	case statActive:
 		fill = colAccent
@@ -2094,14 +1957,13 @@ func rowProgressBar(f float64, w int, status pkgStat) string {
 	case statFailed:
 		fill = colErr
 	}
-	if w < 6 { // no room for brackets + a meaningful bar
+	if w < 6 {
 		return coloredBar(f, w, fill)
 	}
 	return dimStyle.Render("[") + coloredBar(f, w-2, fill) + dimStyle.Render("]")
 }
 
-// coloredBar renders a [████░░░░] bar of the given width and fill color using
-// the bubbles progress component; the empty track stays dim, matching dimStyle.
+// coloredBar renders a [████░░░░] bar of width w with a dim empty track.
 func coloredBar(f float64, w int, fill string) string {
 	if w < 4 {
 		return strings.Repeat(" ", max(w, 0))
@@ -2116,10 +1978,9 @@ func coloredBar(f float64, w int, fill string) string {
 	return bar.ViewAs(clamp01(f))
 }
 
-// rowFraction derives an apply row's bar fill from its status: a finished/seen
-// package reads full and stays full, the active one shows its persisted download
-// progress, and pending rows read empty. Backends with no per-package data report
-// 0 here, so their rows simply fill on completion.
+// rowFraction derives an apply row's bar fill from its status. Backends with
+// no per-package data report 0 for active rows, which simply fill on
+// completion.
 func rowFraction(status pkgStat, name string, st *srcState) float64 {
 	switch status {
 	case statDone:
@@ -2143,14 +2004,13 @@ func rowFraction(status pkgStat, name string, st *srcState) float64 {
 	return 0
 }
 
-// applyOverallFraction is the panel's overall progress: the mean of the
-// per-row fractions across every package. Each row's fraction is monotonic
-// (done stays at 1.0, active reports its persisted max via pkgFrac), so the
-// bar only ever advances — unlike a naive (done + current-item)/total, which
-// snaps backwards when a new package's fraction resets (e.g. PackageKit).
+// applyOverallFraction is the mean of the per-row fractions. Each row's
+// fraction is monotonic, so the bar only advances — unlike a naive
+// (done + current-item)/total, which snaps backwards when a new package's
+// fraction resets (e.g. PackageKit).
 func applyOverallFraction(pkgs []core.Update, st *srcState) float64 {
 	if st != nil && st.hasOverall {
-		return st.overall // the backend's own whole-transaction figure, deps included
+		return st.overall // backend's whole-transaction figure, deps included
 	}
 	if len(pkgs) == 0 {
 		return 0
@@ -2202,8 +2062,8 @@ func displayVersion(v string) string {
 	return v
 }
 
-// padRight pads s with spaces to a display width of w (width-aware, so styled
-// or wide-rune strings still align).
+// padRight pads s to a display width of w, so styled or wide-rune strings
+// still align.
 func padRight(s string, w int) string {
 	if d := w - lipgloss.Width(s); d > 0 {
 		return s + strings.Repeat(" ", d)
@@ -2243,9 +2103,8 @@ func truncate(s string, n int) string {
 	return s[:n-1] + "…"
 }
 
-// wrapLines word-wraps s to width w and returns the resulting lines. Used so an
-// apply panel can show a backend's full error instead of truncating it to one
-// line; sizing and rendering share this so their line counts agree.
+// wrapLines word-wraps s to width w. Layout sizing and rendering share it so
+// their line counts agree.
 func wrapLines(s string, w int) []string {
 	if w < 1 {
 		w = 1

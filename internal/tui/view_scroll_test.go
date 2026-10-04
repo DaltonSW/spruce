@@ -14,10 +14,8 @@ import (
 )
 
 // gridModel builds a Selecting model with a large System backend plus a few
-// small ones, mirroring the real "200+ packages" case. The terminal height is
-// derived from the actual banner height (which varies by font) so the panels
-// always have the same amount of room below the header as the original
-// 8bitfortress layout had at 30 rows.
+// small ones. Height derives from the banner (which varies by font) so panels
+// always get the same room below the header.
 func gridModel(counts map[string]int) Model {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateSelecting
@@ -109,10 +107,8 @@ func TestPanelLayoutContentSized(t *testing.T) {
 		t.Errorf("system panel %d should still be the tallest in %v", got[0], got)
 	}
 
-	// Tight fit: a small panel stays whole even when the system list has to shrink
-	// *below* it. The system drains all the way to the floor first, so an 8-update
-	// backend keeps its full 11 lines while system gives up its rows and scrolls —
-	// the old layout equalized the two and clipped the small panel instead.
+	// Tight fit: system drains to the floor first, so an 8-update backend keeps
+	// its full 11 lines even when system shrinks below it.
 	tight := panelLayout([]int{100, 8}, 20, minStackPanelH)
 	if sum(tight) != 20 {
 		t.Errorf("tight layout %v sums to %d, want 20", tight, sum(tight))
@@ -146,8 +142,7 @@ func equalInts(a, b []int) bool {
 }
 
 // Panels stack vertically at full width: the render fits the terminal, keeps
-// every panel visible, and lets the cursor move continuously from the system
-// panel down through the smaller ones (spill across all panels).
+// every panel visible, and navigation stays panel-local.
 func TestStackedLayout(t *testing.T) {
 	m := gridModel(map[string]int{"system": 220, "brew": 6, "flatpak": 3, "snap": 2})
 	// Resize through Update so the help footer width is set like the real app.
@@ -271,10 +266,8 @@ func TestStreamingDiscovery(t *testing.T) {
 	}
 }
 
-// Regression: a small panel must show every one of its rows once its check
-// arrives, even though earlier checks (for other backends) synced it while it
-// still had zero rows. That empty sync used to leave the table's cursor at -1,
-// which clipped the last row until the user navigated into the panel.
+// Regression: a panel synced while it had zero rows left the table cursor at
+// -1, clipping its last row once its check arrived.
 func TestStreamingFillShowsAllRows(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
@@ -378,9 +371,8 @@ func TestDryRunToggle(t *testing.T) {
 	}
 }
 
-// Space toggles the focused package's selection. In Bubble Tea v2 a space
-// keypress stringifies to "space" (not " "), so the binding must register
-// "space"; this guards against the binding regressing to a literal space.
+// In Bubble Tea v2 a space keypress stringifies to "space" (not " "), so the
+// binding must register "space".
 func TestSpaceToggle(t *testing.T) {
 	m := gridModel(map[string]int{"system": 3})
 	r, ok := m.currentRow()
@@ -392,8 +384,6 @@ func TestSpaceToggle(t *testing.T) {
 		t.Fatal("row should start selected in gridModel")
 	}
 
-	// A real space keypress from the runtime: Code KeySpace, Text " ",
-	// whose String() reports "space".
 	space := tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	if got := space.String(); got != "space" {
 		t.Fatalf("space keypress stringifies to %q, want %q", got, "space")
@@ -416,12 +406,9 @@ func TestSpaceToggle(t *testing.T) {
 // to keep the active item in view, and still fits the terminal.
 func TestApplyPanelListsPackages(t *testing.T) {
 	m := gridModel(map[string]int{"system": 40, "brew": 3})
-	// brew's apply panel now reserves 2 lines for its spacer + progress bar, so it
-	// stands whole while the big system list scrolls; give the tight test terminal
-	// those 2 rows back so the system window still spans done + active + pending.
-	// Also give back minLogBandH: the grid reserves that much for the activity log
-	// whenever it would otherwise fill the screen (see applyGrid), and this test's
-	// terminal is exactly that case.
+	// Give back the 2 rows brew's panel reserves for spacer + progress bar, and
+	// minLogBandH for the activity log, so the system window still spans done +
+	// active + pending.
 	m.height += 2 + minLogBandH
 	m.applying = m.selectionByBackend()
 	m.state = stateApplying
@@ -502,10 +489,8 @@ func TestPkgRowStatus(t *testing.T) {
 	}
 }
 
-// Download sizes flow through to the selecting status line, the review modal
-// (per backend + grand total), the per-package apply rows, the active row's live
-// downloaded/size note, and the apply footer (rate + ETA); the apply header
-// carries an elapsed timer.
+// Download sizes flow through to the selecting status line, review modal,
+// apply rows and footer; the apply header carries an elapsed timer.
 func TestSizeAndTimingDisplay(t *testing.T) {
 	m := gridModel(map[string]int{"system": 6, "brew": 2})
 	for i := range m.rows {
@@ -649,10 +634,8 @@ func TestPanelHeaderNumberBadge(t *testing.T) {
 	}
 }
 
-// On a wide terminal the tall system list shares the width with a second column:
-// the system panel sits in a left column while the small backends stack in the
-// column to its right — using the horizontal space instead of scrolling under a
-// wasted right margin. The whole thing still fits the terminal.
+// On a wide terminal the system panel takes a left column while the small
+// backends stack in a column to its right, still fitting the terminal.
 func TestColumnLayout(t *testing.T) {
 	m := gridModel(map[string]int{"system": 220, "brew": 6, "flatpak": 3, "snap": 2})
 	m.width, m.height = 200, 40
@@ -698,5 +681,28 @@ func TestColumnLayout(t *testing.T) {
 	// The system panel is a column, roughly half the width — not the full terminal.
 	if w := m.panelWidth("system"); w >= m.width-2 {
 		t.Errorf("system panel width %d should be a column, not near-full %d", w, m.width)
+	}
+}
+
+// flowColumns fills each column to availH before wrapping; a too-tall panel
+// takes an empty column alone, and a capped flow piles leftovers into the last.
+func TestFlowColumns(t *testing.T) {
+	cases := []struct {
+		name     string
+		naturals []int
+		headerH  int
+		maxCols  int
+		want     [][]int
+	}{
+		{"wraps when full", []int{43, 11, 8, 9}, 10, 0, [][]int{{0, 1}, {2, 3}}},
+		{"tall panel takes empty column", []int{5, 90, 5}, 0, 0, [][]int{{0}, {1}, {2}}},
+		{"header counts against column 0", []int{60, 5}, 10, 0, [][]int{{0}, {1}}},
+		{"capped flow piles into last", []int{40, 40, 40}, 0, 2, [][]int{{0}, {1, 2}}},
+	}
+	for _, c := range cases {
+		got := flowColumns(c.naturals, c.headerH, 69, c.maxCols)
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
 	}
 }

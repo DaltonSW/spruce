@@ -16,11 +16,9 @@ import (
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
 
-// Pipx manages user-level Python CLI tools installed via `pipx install` —
-// isolated venvs on PATH (e.g. httpie, black), never project/directory-local
-// dependencies. Its update list comes from `pipx list --json` cross-checked
-// against PyPI's latest release per package (pipx has no "outdated" command of
-// its own), and each upgrade is `pipx upgrade <pkg>` streamed under a PTY.
+// Pipx manages Python CLI tools installed via `pipx install`. With no native
+// "outdated", `pipx list --json` is cross-checked against PyPI's latest
+// release per package.
 type Pipx struct{}
 
 func (Pipx) Name() string  { return "pipx" }
@@ -32,16 +30,14 @@ func (Pipx) Available() bool {
 	return err == nil
 }
 
-// pipxEnv keeps pipx's output parseable. Under the uv backend (pipx's default
-// when uv is on PATH), pipx forwards to uv's own colored/spinner output, so
-// it needs the same env vars uv's own commands respect (see uvEnv).
+// pipxEnv keeps pipx's output parseable. With uv on PATH pipx forwards to uv's
+// colored/spinner output, so it needs uvEnv's vars too.
 func pipxEnv() []string {
 	return append(envBase(), "NO_COLOR=1", "UV_NO_PROGRESS=1")
 }
 
-// pipxListJSON is the shape of `pipx list --json` that we care about; pipx
-// emits far more (injected packages, app paths, python version, ...) but only
-// each venv's main package maps onto core.Update.
+// pipxListJSON is the subset of `pipx list --json` we use: each venv's main
+// package.
 type pipxListJSON struct {
 	Venvs map[string]struct {
 		Metadata struct {
@@ -82,8 +78,7 @@ func (Pipx) Check(ctx context.Context) ([]core.Update, error) {
 	}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].name < pkgs[j].name })
 
-	// Latest-version resolution hits PyPI per package; fan out with a
-	// bounded worker pool.
+	// Resolution hits PyPI per package; fan out with a bounded pool.
 	ups := make([]core.Update, len(pkgs))
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
@@ -109,7 +104,7 @@ func (Pipx) Check(ctx context.Context) ([]core.Update, error) {
 	}
 	wg.Wait()
 
-	// Compact away the slots that produced no update (Name stays "").
+	// Compact away slots that produced no update.
 	out2 := ups[:0]
 	for _, u := range ups {
 		if u.Name != "" {
@@ -202,9 +197,8 @@ func stripCursorVisibility(s string) string {
 	return s
 }
 
-// runUpgrade streams one `pipx upgrade <pkg>`. pipx's install output is
-// sparse, so the phase is fixed per package and completion is inferred from
-// a clean exit.
+// runUpgrade streams one `pipx upgrade <pkg>`. Output is sparse, so
+// completion is inferred from a clean exit.
 func (Pipx) runUpgrade(ctx context.Context, events chan<- core.ProgressEvent, u core.Update) {
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "pipx", Item: u.Name, Phase: "Upgrading"}
 

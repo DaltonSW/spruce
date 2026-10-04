@@ -13,8 +13,8 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 )
 
-// snapSocket is snapd's control socket. We speak its REST API directly rather
-// than shelling out, which gives structured task progress for free.
+// snapSocket is snapd's control socket; its REST API gives structured task
+// progress for free.
 const snapSocket = "/run/snapd.socket"
 
 // Snap talks to snapd over its unix socket.
@@ -77,9 +77,8 @@ func (Snap) Check(ctx context.Context) ([]core.Update, error) {
 	if err := json.Unmarshal(r.Result, &list); err != nil {
 		return nil, err
 	}
-	// find?select=refresh only reports the candidate (new) version. Pull the
-	// installed versions from /v2/snaps and join them on. Best-effort: a failure
-	// just leaves CurrentVersion empty rather than failing the whole check.
+	// find?select=refresh only reports the candidate version; join installed
+	// versions from /v2/snaps. Best-effort: CurrentVersion may stay empty.
 	installed := snapInstalledVersions(ctx)
 
 	var ups []core.Update
@@ -97,8 +96,8 @@ func (Snap) Check(ctx context.Context) ([]core.Update, error) {
 	return ups, nil
 }
 
-// snapInstalledVersions returns installed snap versions keyed by name. Returns
-// nil on error; lookups against a nil map yield "" so callers need no guard.
+// snapInstalledVersions returns installed snap versions keyed by name, or nil
+// on error.
 func snapInstalledVersions(ctx context.Context) map[string]string {
 	var r snapResp
 	if err := snapGet(ctx, "/v2/snaps", &r); err != nil {
@@ -146,7 +145,6 @@ func (s Snap) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 			return
 		}
 
-		// Kick off an async refresh of the selected snaps.
 		body, _ := json.Marshal(map[string]any{"action": "refresh", "snaps": names})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 			"http://snapd/v2/snaps", bytes.NewReader(body))
@@ -181,8 +179,7 @@ func (s Snap) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 	return events, nil
 }
 
-// pollChange follows a snapd change to completion, translating task progress
-// into events.
+// pollChange follows a snapd change to completion.
 func (Snap) pollChange(ctx context.Context, events chan<- core.ProgressEvent, changeID string) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()

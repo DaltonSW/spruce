@@ -13,9 +13,8 @@ import (
 	"go.dalton.dog/spruce/internal/version"
 )
 
-// tickCmd drives the spinner animation while discovering/applying. It runs at
-// 30fps so the gradient border sweeps smoothly; the braille spinner is slowed
-// back down in spin() so its frame rate stays comfortable.
+// tickCmd runs at 30fps so the gradient border sweeps smoothly; spin() slows
+// the braille spinner back down.
 func tickCmd() tea.Cmd {
 	return tea.Tick(time.Second/30, func(time.Time) tea.Msg { return tickMsg{} })
 }
@@ -35,21 +34,15 @@ type applyDoneMsg struct{}
 type plansResolvedMsg struct{ plans map[string]core.Plan }
 type tickMsg struct{}
 
-// versionResult is the outcome of the launch-time GitHub release check,
-// surfaced as versionCheckedMsg. Aliased from the version package so the model
-// can store it without its own copy of the type.
 type versionResult = version.Result
 
-// versionCheckedMsg carries the result of the background release check. When
-// Result.Available is true the header renders an update notice below the
-// banner; otherwise the header is unchanged.
+// versionCheckedMsg carries the result of the background release check.
 type versionCheckedMsg struct{ result versionResult }
 
 // --- commands --------------------------------------------------------------
 
-// availableCmd detects which backends exist (fast: stat/lookpath/dbus). This is
-// reported first so every panel can appear immediately, before the slower
-// per-backend Check runs. In demo mode it returns fake backends instead.
+// availableCmd detects which backends exist. It's fast, so every panel can
+// appear before the slower Checks run.
 func availableCmd(demo bool) tea.Cmd {
 	return func() tea.Msg {
 		if demo {
@@ -59,18 +52,16 @@ func availableCmd(demo bool) tea.Cmd {
 	}
 }
 
-// checkVersionCmd fetches the latest spruce release from GitHub and compares it
-// to the build-time version stamp, off the UI loop so a slow network never
-// delays the app. Failures are silent; a "dev" build skips the check entirely.
+// checkVersionCmd runs version.Check off the UI loop so a slow network never
+// delays the app. Failures are silent.
 func checkVersionCmd(ctx context.Context, current string) tea.Cmd {
 	return func() tea.Msg {
 		return versionCheckedMsg{result: version.Check(ctx, current)}
 	}
 }
 
-// startCheckCmd runs Check on every backend concurrently, each reporting into a
-// shared channel as it finishes so results pop into the UI granularly rather
-// than all at once.
+// startCheckCmd runs Check on every backend concurrently, streaming each
+// result as it finishes.
 func startCheckCmd(ctx context.Context, backends []core.Backend) tea.Cmd {
 	return func() tea.Msg {
 		ch := make(chan checkResult, len(backends))
@@ -88,8 +79,7 @@ func startCheckCmd(ctx context.Context, backends []core.Backend) tea.Cmd {
 	}
 }
 
-// waitForCheck pulls the next completed Check result, re-issued after each one —
-// the same streaming idiom used for apply events.
+// waitForCheck pulls the next Check result; re-issued after each one.
 func waitForCheck(ch <-chan checkResult) tea.Cmd {
 	return func() tea.Msg {
 		r, ok := <-ch
@@ -100,8 +90,8 @@ func waitForCheck(ch <-chan checkResult) tea.Cmd {
 	}
 }
 
-// waitForEvent blocks for the next aggregated progress event. Re-issued after
-// each event to pull the following one — the standard Bubble Tea streaming idiom.
+// waitForEvent blocks for the next aggregated progress event; re-issued after
+// each one.
 func waitForEvent(ch <-chan core.ProgressEvent) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
@@ -113,7 +103,7 @@ func waitForEvent(ch <-chan core.ProgressEvent) tea.Cmd {
 }
 
 // saveConfigCmd persists cfg in the background. Best-effort: a failed write
-// just means spruce asks again next run, not worth surfacing as an error.
+// just means spruce asks again next run.
 func saveConfigCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		_ = config.Save(cfg)
@@ -121,10 +111,9 @@ func saveConfigCmd(cfg config.Config) tea.Cmd {
 	}
 }
 
-// resolvePlansCmd resolves a Plan for every selected backend concurrently, off
-// the UI loop since Plan can be slow (brew shells out to `brew upgrade
-// --dry-run`). The result feeds the review/confirm screens and is reused as
-// the input to Apply, so each backend is planned exactly once per run.
+// resolvePlansCmd resolves every selected backend's Plan concurrently, off the
+// UI loop since Plan can be slow (`brew upgrade --dry-run`). The result is
+// reused as Apply's input, so each backend is planned once per run.
 func resolvePlansCmd(ctx context.Context, sel map[string][]core.Update, byName map[string]core.Backend) tea.Cmd {
 	return func() tea.Msg {
 		plans := map[string]core.Plan{}
@@ -140,8 +129,7 @@ func resolvePlansCmd(ctx context.Context, sel map[string][]core.Update, byName m
 				defer wg.Done()
 				p, err := b.Plan(ctx, ups)
 				if err != nil {
-					// Keep the selection so Apply can still proceed; surface the
-					// failure as a note rather than dropping the backend.
+					// Keep the selection so Apply can still proceed.
 					p = core.Plan{Backend: name, Selected: ups,
 						Notes: []string{"could not preview: " + err.Error()}}
 				}
@@ -155,9 +143,8 @@ func resolvePlansCmd(ctx context.Context, sel map[string][]core.Update, byName m
 	}
 }
 
-// startApplyCmd starts Apply on each pre-resolved plan and fans all their event
-// channels into one aggregated channel. Plans come from resolvePlansCmd, so this
-// never re-runs Plan; Apply may block, so it all runs in the command goroutine.
+// startApplyCmd starts Apply on each pre-resolved plan and fans their event
+// channels into one. Apply may block, so it runs in the command goroutine.
 func startApplyCmd(ctx context.Context, plans map[string]core.Plan, byName map[string]core.Backend, dryRun bool) tea.Cmd {
 	return func() tea.Msg {
 		agg := make(chan core.ProgressEvent, 128)

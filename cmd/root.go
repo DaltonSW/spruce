@@ -15,14 +15,13 @@ import (
 	"go.dalton.dog/spruce/internal/version"
 )
 
-// Version is stamped into the styled `--version` output. Override at build time
-// with -ldflags "-X go.dalton.dog/spruce/cmd.Version=...". When left at the
-// default "dev", Execute resolves a richer label from the git working tree
-// (tag-commit-dev) so local builds show provenance instead of a bare "dev".
+// Version is set at build time with -ldflags
+// "-X go.dalton.dog/spruce/cmd.Version=...". Left at "dev", Execute resolves a
+// richer label so local builds show provenance.
 var Version = "dev"
 
-// Execute builds the command tree and runs it through fang. Returns any error
-// bubbled up from the program so main can set the exit code.
+// Execute runs the command tree through fang, returning any error for main's
+// exit code.
 func Execute() error {
 	if Version == "dev" {
 		Version = version.ResolveDev()
@@ -31,8 +30,6 @@ func Execute() error {
 		fang.WithoutCompletions(), fang.WithVersion(Version))
 }
 
-// newRootCmd assembles the root command, wires its flags, and hands control to
-// the TUI on run.
 func newRootCmd() *cobra.Command {
 	var opts tui.Options
 	root := &cobra.Command{

@@ -6,9 +6,8 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 )
 
-// returnToUpdates is the fast return from the Done screen: it reuses the cached
-// rows, pruning only what a backend applied cleanly. A backend that failed keeps
-// its rows so the user can retry, and other backends' selections survive.
+// returnToUpdates prunes only cleanly applied rows; a failed backend keeps its
+// rows for retry, and other selections survive.
 func TestReturnToUpdatesPrunesAppliedKeepsFailed(t *testing.T) {
 	m := gridModel(map[string]int{"brew": 2, "flatpak": 1})
 
