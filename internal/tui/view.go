@@ -567,7 +567,7 @@ func columnCount(naturals []int, availH, maxCols int) int {
 // (and so each column's width) exactly as if the grid owned the whole
 // terminal; fitAvailH is the (possibly smaller) vertical budget each column's
 // panels actually shrink to fit, down to floor. Callers that need to hold
-// back a band below the grid — the Applying screen's activity log — pass a
+// back room in a column — the Applying screen's activity log tile — pass a
 // smaller fitAvailH so the squeeze lands on panel height (drain-to-floor,
 // same as any overflow) rather than forcing extra, narrower columns. Both
 // avails are equal for callers with nothing else to reserve.
@@ -638,15 +638,13 @@ func (m Model) selectLayout() []column {
 	return m.columnLayout(m.panels(), m.panelContentLines(), avail, avail, minStackPanelH, nil)
 }
 
-// applyLayout is the column layout for the Applying screen: whichever of
-// applyGrid's two candidate fit-heights it settled on, so the rendered grid
-// always matches the height logPanelContentHeight computed the log band
-// against. A normal panel reserves two extra content lines for the spacer +
-// overall progress bar that renderApplyPanel pins to the bottom. A failed
-// backend renders no bar; instead its content grows to fit the word-wrapped
-// error at the column width.
+// applyLayout is the column layout for the Applying screen, with the activity
+// log tiled in as one more box (see applyGrid). A normal panel reserves two
+// extra content lines for the spacer + overall progress bar that
+// renderApplyPanel pins to the bottom. A failed backend renders no bar;
+// instead its content grows to fit the word-wrapped error at the column width.
 func (m Model) applyLayout() []column {
-	_, cols, _ := m.applyGrid()
+	cols, _ := m.applyGrid()
 	return cols
 }
 
@@ -672,54 +670,83 @@ func (m Model) applyLayoutFit(fitAvailH int) []column {
 	})
 }
 
-// columnsHeight is the vertical space a column layout actually occupies: the
-// tallest column, since renderColumns joins columns side by side, top-aligned.
-func columnsHeight(cols []column) int {
-	h := 0
-	for _, c := range cols {
-		s := 0
-		for _, b := range c.boxes {
-			s += b.h
+// logSrc is the sentinel panelBox.src for the activity log's tile; it can't
+// collide with a backend name, so panelBoxFor lookups never match it.
+const logSrc = "\x00log"
+
+// columnHeights is how tall each column of a layout stands: its panels plus,
+// for column 0, the header box tiled above them.
+func (m Model) columnHeights(cols []column) []int {
+	hs := make([]int, len(cols))
+	for c, col := range cols {
+		for _, b := range col.boxes {
+			hs[c] += b.h
 		}
-		if s > h {
-			h = s
+		if c == 0 && len(col.boxes) > 0 {
+			hs[c] += m.headerHeight(col.boxes[0].w)
 		}
 	}
-	return h
+	return hs
 }
 
-// minLogBandH is the height reserved for the activity log band when the full-
-// height grid doesn't leave it any genuine room: 2 border + 1 header + 1
-// content line. Deliberately thin — reserving more would come out of the
-// panel grid's own floor (minApplyPanelH) and start eating package rows the
-// grid needs more than the log needs extra lines.
+// minLogBandH is the least height the activity log tile may have: 2 border +
+// 1 header + 1 content line. Deliberately thin — reserving more would come out
+// of the panel grid's own floor (minApplyPanelH) and start eating package rows
+// the grid needs more than the log needs extra lines.
 const minLogBandH = 4
 
-// applyGrid returns the fit-height it settled on, the panel grid for the
-// Applying screen, and how many log lines fit below it (-1 if none). The
-// column *count* always comes from the full available height (via
-// applyLayoutFit -> columnLayout's packAvailH), so reserving room for the log
-// never forces extra, narrower columns; it tries the full height as the fit
-// budget too, and only when that leaves less than minLogBandH's worth of
-// leftover does it retry with the band reserved, which instead drains the
-// tallest panel further toward its floor (ordinary overflow shrinking) to
-// free up the log's space. Even reserved, a terminal too short for panels to
-// clear their own floor still returns -1 rather than forcing the footer off
-// screen.
-func (m Model) applyGrid() (int, []column, int) {
+// applyGrid returns the Applying screen's column layout with the activity log
+// tiled into it, and how many log lines are visible (-1 if it didn't fit). The
+// log drops into whichever column has the most room left under its panels and
+// fills it, so it occupies the space a short column would otherwise leave
+// blank. The column *count* always comes from the full available height (via
+// applyLayoutFit -> columnLayout's packAvailH), so the log never forces extra,
+// narrower columns; when no column has minLogBandH spare at full height, the
+// host column's panels are refit with that much held back, draining its
+// tallest toward its floor (ordinary overflow shrinking) to make room. A terminal too short for
+// panels to clear their own floor still gets no log rather than overflowing.
+func (m Model) applyGrid() ([]column, int) {
 	full := m.selectAvailHeight()
-	cols := m.applyLayoutFit(full)
-	leftover := full - columnsHeight(cols)
-	if leftover >= minLogBandH {
-		return full, cols, leftover - 3
+	whole := m.applyLayoutFit(full)
+	if cols, h := m.tileLog(whole, full); h >= 0 {
+		return cols, h
 	}
-	fit := max(full-minLogBandH, 0)
-	cols = m.applyLayoutFit(fit)
-	leftover = full - columnsHeight(cols)
-	if leftover < 3 {
-		return fit, cols, -1
+	// Column membership doesn't depend on the fit height, so the squeezed
+	// layout's columns line up with whole's: keep only the log's host column
+	// squeezed and give every other column back its full height.
+	squeezed := m.applyLayoutFit(max(full-minLogBandH, 0))
+	cols, h := m.tileLog(squeezed, full)
+	if h < 0 {
+		return whole, -1
 	}
-	return fit, cols, leftover - 3
+	for c := range cols {
+		if c < len(whole) && cols[c].boxes[len(cols[c].boxes)-1].src != logSrc {
+			cols[c] = whole[c]
+		}
+	}
+	return cols, h
+}
+
+// tileLog appends the activity log's box to whichever column of cols has the
+// most room left within availH (the rightmost on a tie, keeping it clear of
+// the header column), sized to fill that room. It returns the layout and the
+// log's visible line count, or cols untouched and -1 when no column has
+// minLogBandH to spare.
+func (m Model) tileLog(cols []column, availH int) ([]column, int) {
+	best, room := -1, 0
+	for c, h := range m.columnHeights(cols) {
+		if left := availH - h; left >= minLogBandH && left >= room {
+			best, room = c, left
+		}
+	}
+	if best < 0 || len(cols[best].boxes) == 0 {
+		return cols, -1
+	}
+	col := cols[best]
+	col.boxes = append(col.boxes[:len(col.boxes):len(col.boxes)],
+		panelBox{src: logSrc, w: col.boxes[0].w, h: room})
+	cols[best] = col
+	return cols, room - 3 // 2 border + 1 header
 }
 
 // logPanelContentHeight is how many log lines are visible at once; see
@@ -727,7 +754,7 @@ func (m Model) applyGrid() (int, []column, int) {
 // scroll-key handler (keyLog/logScrollMax in model.go) so scrolling never
 // outruns what's drawn.
 func (m Model) logPanelContentHeight() int {
-	_, _, h := m.applyGrid()
+	_, h := m.applyGrid()
 	return h
 }
 
@@ -1463,15 +1490,17 @@ func (m Model) viewApplying() string {
 	// Each apply panel is sized to the number of packages it's applying, plus
 	// room for the full (wrapped) error text when that backend has failed — a
 	// failed backend is forced full-width (applyLayout) so the reason isn't buried.
+	// The activity log tiles in as one more box (logSrc) wherever the grid has
+	// the most room — see applyGrid.
 	grid := m.renderColumns(m.applyLayout(), m.headerBox(), func(box panelBox) string {
+		if box.src == logSrc {
+			return m.renderGlobalLogPanel(box.w, box.h)
+		}
 		return m.renderApplyPanel(box.src, box.w, box.h, box.index)
 	})
 
 	var b strings.Builder
 	b.WriteString(grid + "\n")
-	if h := m.logPanelContentHeight(); h >= 0 {
-		b.WriteString(m.renderGlobalLogPanel(m.width, h+3) + "\n")
-	}
 
 	done, total := 0, len(srcs)
 	for _, s := range srcs {
@@ -1711,8 +1740,8 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	}
 }
 
-// renderGlobalLogPanel draws the cross-backend activity log band below the
-// panel grid: a chronological feed of every EventError/EventPrompt/EventLog
+// renderGlobalLogPanel draws the cross-backend activity log, tiled into the
+// panel grid like any backend's panel (see applyGrid): a chronological feed of every EventError/EventPrompt/EventLog
 // across all backends, tagged by source — or, with logFailuresOnly toggled on
 // (keys.LogFilter), just the EventError lines. Scrolls via keyLog/logScroll
 // (model.go); the header's right-hand note shows the filter and how far back

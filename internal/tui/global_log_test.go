@@ -191,3 +191,42 @@ func TestActivityLogShowsRawOutputBeforeError(t *testing.T) {
 		}
 	}
 }
+
+// On a wide terminal the activity log tiles into the column with the most
+// free space — here the short brew/flatpak column beside the tall system list
+// — filling that column's room at its width rather than spanning the screen
+// below the grid, and leaving the system column its full height.
+func TestActivityLogTilesIntoShortColumn(t *testing.T) {
+	m := gridModel(map[string]int{"system": 60, "brew": 10, "flatpak": 6})
+	m.width, m.height = 200, 50
+	m.applying = m.selectionByBackend()
+	m.state = stateApplying
+
+	cols := m.applyLayout()
+	if len(cols) != 2 {
+		t.Fatalf("got %d columns, want 2", len(cols))
+	}
+	last := cols[1].boxes[len(cols[1].boxes)-1]
+	if last.src != logSrc {
+		t.Fatalf("last box in column 1 is %q, want the activity log", last.src)
+	}
+	if last.w != cols[1].boxes[0].w {
+		t.Errorf("log width %d, want its column's width %d", last.w, cols[1].boxes[0].w)
+	}
+	for c, h := range m.columnHeights(cols) {
+		if h > m.selectAvailHeight() {
+			t.Errorf("column %d height %d overflows %d", c, h, m.selectAvailHeight())
+		}
+	}
+	if got := m.columnHeights(cols)[1]; got != m.selectAvailHeight() {
+		t.Errorf("log column height %d, want it filled to %d", got, m.selectAvailHeight())
+	}
+	if got, want := m.logPanelContentHeight(), last.h-3; got != want {
+		t.Errorf("logPanelContentHeight = %d, want %d", got, want)
+	}
+	for _, b := range cols[0].boxes {
+		if b.src == logSrc {
+			t.Error("log should not tile into the system column")
+		}
+	}
+}
