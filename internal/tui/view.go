@@ -1610,9 +1610,9 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	// the whole reason is legible instead of clipped to a single bottom line.
 	if st != nil && st.failed && st.errText != "" {
 		barW := applyBarWidth(contentW)
-		nameW, curW, newW, sizeW := m.applyColWidthsFor(src)
+		nameW, newW := m.applyColWidthsFor(src)
 		for i := 0; i < total && len(body) < contentH; i++ {
-			body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, curW, newW, sizeW, barW, contentW), contentW))
+			body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, newW, barW, contentW), contentW))
 		}
 		if len(body) < contentH {
 			body = append(body, padRight("", contentW)) // spacer above the error
@@ -1650,14 +1650,14 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	// keep today's behaviour when there's no room. The column widths are sized
 	// once across every backend's packages so they line up down the whole stack.
 	barW := applyBarWidth(contentW)
-	nameW, curW, newW, sizeW := m.applyColWidthsFor(src)
+	nameW, newW := m.applyColWidthsFor(src)
 	offset := 0
 	if total > listH {
 		offset = clampInt(activeRow(pkgs, st)-listH/2, 0, total-listH)
 	}
 	end := min(offset+listH, total)
 	for i := offset; i < end; i++ {
-		body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, curW, newW, sizeW, barW, contentW), contentW))
+		body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, newW, barW, contentW), contentW))
 	}
 
 	// Short list: fill the gap above the bar with the backend's output tail.
@@ -1757,7 +1757,7 @@ func (m Model) renderGlobalLogPanel(totalW, totalH int) string {
 // name, and its version bump (the static size column is dropped during apply
 // — see applyColumns). The active row carries a spinner and a live note
 // (phase + downloaded/size + percent), bounded to innerW.
-func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, curW, newW, sizeW, barW, innerW int) string {
+func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, barW, innerW int) string {
 	status := pkgRowStatus(i, u.Name, st)
 	// Before any package goes active, the transaction may already be working
 	// (dnf5's silent depsolve); show that on the next row so a one-row panel
@@ -1779,15 +1779,13 @@ func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, curW, n
 		icon = dimStyle.Render("○")
 	}
 
+	// Only the target version is shown here: the review screen already showed
+	// cur → new, and real-world names/versions are long enough that the extra
+	// column starves the progress bar and the live note.
 	name := padRight(truncate(u.Name, nameW), nameW)
-	cur := padRight(truncate(displayVersion(u.CurrentVersion), curW), curW)
-	// Pad nv so the size column and per-row bar don't shift on shorter versions.
+	// Pad nv so the per-row bar doesn't shift on shorter versions.
 	nv := padRight(truncate(displayVersion(u.NewVersion), newW), newW)
-	line := fmt.Sprintf("%s %s  %s%s%s",
-		icon, name, dimStyle.Render(cur), dimStyle.Render(" → "), nv)
-	if sizeW > 0 {
-		line += "  " + dimStyle.Render(padLeft(truncate(formatBytes(u.SizeBytes), sizeW), sizeW))
-	}
+	line := fmt.Sprintf("%s %s  %s", icon, name, dimStyle.Render(nv))
 
 	// A per-row download bar that fills as the package downloads and stays full
 	// once it's done, so the list reads as a wall of progress filling top-to-bottom.
@@ -1943,11 +1941,11 @@ func applyBarWidth(contentW int) int {
 	return 0
 }
 
-// applyColWidthsFor sizes src's apply-panel name / current / new / size columns.
+// applyColWidthsFor sizes src's apply-panel name / new-version columns.
 // A full-width (wide) panel sizes across every backend's packages so the columns
 // line up down the stack; a tiled (narrow) panel — its own separate box — sizes
 // from just its own packages at its own column width.
-func (m Model) applyColWidthsFor(src string) (nameW, curW, newW, sizeW int) {
+func (m Model) applyColWidthsFor(src string) (nameW, newW int) {
 	contentW := m.panelContentWFor(src)
 	colW := contentW
 	if barW := applyBarWidth(contentW); barW > 0 {
@@ -1965,49 +1963,40 @@ func (m Model) applyColWidthsFor(src string) (nameW, curW, newW, sizeW int) {
 	return applyColumns(pkgs, colW)
 }
 
-// applyColumns sizes the name / current / new columns for an apply panel,
-// reserving room for the leading status icon. Unlike the selection panels,
-// the apply view drops the static download-size column entirely — the active
-// row's live note already carries that info — so sizeW is always 0 (kept in
-// the signature so callers and renderApplyRow share panelColumns' shape).
-func applyColumns(pkgs []core.Update, innerW int) (nameW, curW, newW, sizeW int) {
-	const overhead = 1 + 1 + 2 + 3 // icon, space, gap, " → "
+// applyColumns sizes the name / new-version columns for an apply panel,
+// reserving room for the leading status icon. The apply view is deliberately
+// narrower than the selection panels: no current version and no static size
+// (the active row's live note carries download progress), with both columns
+// capped so the per-row bar and note keep room even with long distro versions.
+func applyColumns(pkgs []core.Update, innerW int) (nameW, newW int) {
+	const overhead = 1 + 1 + 2 // icon, space, gap
 	for _, u := range pkgs {
 		if w := lipgloss.Width(u.Name); w > nameW {
 			nameW = w
-		}
-		if w := lipgloss.Width(displayVersion(u.CurrentVersion)); w > curW {
-			curW = w
 		}
 		if w := lipgloss.Width(displayVersion(u.NewVersion)); w > newW {
 			newW = w
 		}
 	}
-	curW = min(curW, 18)
-	newW = min(newW, 18)
+	nameW = min(nameW, 28)
+	newW = min(newW, 16)
 
 	avail := max(innerW-overhead, 6)
-
-	// Same priority as panelColumns: trim versions, then the name.
-	for nameW+curW+newW > avail {
+	for nameW+newW > avail {
 		switch {
-		case curW > 6:
-			curW--
-		case newW > 6:
+		case newW > 8:
 			newW--
 		case nameW > 12:
 			nameW--
-		case curW > 3:
-			curW--
 		case newW > 3:
 			newW--
 		case nameW > 4:
 			nameW--
 		default:
-			return nameW, curW, newW, sizeW
+			return nameW, newW
 		}
 	}
-	return nameW, curW, newW, sizeW
+	return nameW, newW
 }
 
 // clampInt constrains v to [lo, hi]; if the range is empty, lo wins.
