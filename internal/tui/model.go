@@ -41,6 +41,7 @@ type srcState struct {
 	phase       string
 	status      string // transaction-wide phase label (EventStatus)
 	item        string
+	anchor      string // last item that's in the selection; holds the scroll while a dependency is active
 	done        int
 	fraction    float64            // 0–1 progress for the current item, if reported
 	pkgFrac     map[string]float64 // monotonic per-package progress, by name
@@ -97,6 +98,16 @@ func (st *srcState) noteDownload(name string, frac float64) {
 	if frac >= st.dlFrac[name] {
 		st.dlFrac[name] = frac
 	}
+}
+
+// downloaded is name's real download fraction; once the install stage starts
+// every fetch is over, so anything recorded counts as complete.
+func (st *srcState) downloaded(name string) float64 {
+	f, ok := st.dlFrac[name]
+	if ok && st.stage == core.StageInstall {
+		return 1
+	}
+	return clamp01(f)
 }
 
 // appendLog keeps a bounded tail of the backend's output for its panel.
@@ -1074,6 +1085,20 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 			m.appendGlobalLog(ev.Source, ev.Text, false)
 		}
 	}
+	if st.item != "" && indexOfPkg(m.applying[ev.Source], st.item) >= 0 {
+		st.anchor = st.item
+	}
+}
+
+// indexOfPkg is name's position in pkgs, or -1 (e.g. a dependency PackageKit
+// pulled in that isn't in the selection).
+func indexOfPkg(pkgs []core.Update, name string) int {
+	for i, u := range pkgs {
+		if u.Name == name {
+			return i
+		}
+	}
+	return -1
 }
 
 // appendGlobalLog records one activity-log line, keeping a bounded tail. When

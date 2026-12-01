@@ -706,3 +706,35 @@ func TestFlowColumns(t *testing.T) {
 		}
 	}
 }
+
+// A dependency outside the selection going active must not move the System
+// list: the scroll holds on the last selected package and the dep is named
+// on the spacer line instead.
+func TestDependencyHoldsScroll(t *testing.T) {
+	m := gridModel(map[string]int{"system": 40, "brew": 3})
+	m.height += 2 + minLogBandH
+	m.applying = m.selectionByBackend()
+	m.state = stateApplying
+	sysPkgs := m.applying["system"]
+
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system",
+		Item: sysPkgs[30].Name, Phase: "Downloading", Stage: core.StageDownload})
+	before := m.viewApplying()
+
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system",
+		Item: "some-dep", Phase: "Downloading", Stage: core.StageDownload})
+	st := m.progress["system"]
+	if got := activeRow(sysPkgs, st); got != 30 {
+		t.Errorf("activeRow with dependency active = %d, want 30", got)
+	}
+	after := m.viewApplying()
+	if !strings.Contains(after, sysPkgs[30].Name) {
+		t.Errorf("anchored package %q scrolled out of view:\n%s", sysPkgs[30].Name, after)
+	}
+	if strings.Contains(after, sysPkgs[0].Name) != strings.Contains(before, sysPkgs[0].Name) {
+		t.Errorf("visible window changed when a dependency went active")
+	}
+	if !strings.Contains(after, "↳ Downloading some-dep") {
+		t.Errorf("dependency not named on the spacer line:\n%s", after)
+	}
+}

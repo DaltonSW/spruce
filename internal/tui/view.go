@@ -1481,16 +1481,18 @@ func pkgRowStatus(i int, name string, st *srcState) pkgStat {
 }
 
 // activeRow is the index the panel keeps in view: the active package by name
-// if known, else the next one by completed count.
+// if known, else the last selected one (so a dependency doesn't yank the
+// scroll), else the next one by completed count.
 func activeRow(pkgs []core.Update, st *srcState) int {
 	if st == nil {
 		return 0
 	}
-	if st.item != "" {
-		for i, u := range pkgs {
-			if u.Name == st.item {
-				return i
-			}
+	for _, name := range []string{st.item, st.anchor} {
+		if name == "" {
+			continue
+		}
+		if i := indexOfPkg(pkgs, name); i >= 0 {
+			return i
 		}
 	}
 	if st.done < len(pkgs) {
@@ -1597,7 +1599,13 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	}
 
 	if spacerH == 1 {
-		body = append(body, padRight("", contentW))
+		// A dependency outside the selection is active: name it here rather
+		// than moving the list.
+		spacer := ""
+		if st != nil && !st.finished && !st.failed && st.item != "" && indexOfPkg(pkgs, st.item) < 0 {
+			spacer = dimStyle.Render(truncate("↳ "+strings.TrimSpace(st.phase+" "+st.item), contentW))
+		}
+		body = append(body, padRight(spacer, contentW))
 	}
 	if barH == 1 {
 		var totalBytes int64
@@ -1813,8 +1821,8 @@ func stagedCluster(pkgs []core.Update, st *srcState, totalBytes int64) string {
 	if st.stage == core.StageDownload && totalBytes > 0 {
 		var got int64
 		for i, u := range pkgs {
-			f := st.dlFrac[u.Name]
-			if s := pkgRowStatus(i, u.Name, st); s == statDone || s == statFetched {
+			f := st.downloaded(u.Name)
+			if pkgRowStatus(i, u.Name, st) == statDone {
 				f = 1
 			}
 			got += int64(clamp01(f) * float64(u.SizeBytes))
@@ -1986,7 +1994,7 @@ func rowFraction(status pkgStat, name string, st *srcState) float64 {
 	case statDone:
 		return 1.0
 	case statFetched:
-		return 0.5
+		return 0.5 * st.downloaded(name) // download fills the first half
 	case statActive, statFailed:
 		if st == nil {
 			return 0
