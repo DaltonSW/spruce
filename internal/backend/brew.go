@@ -232,12 +232,15 @@ func (b Brew) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 				Text: "(dry run — nothing will be upgraded)"}
 		}
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			if u.Pinned {
 				continue // never touch pinned formulae
 			}
 			b.runUpgrade(ctx, events, u, plan.DryRun, plan.AutoConfirmPrompts)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "brew", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "brew", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil

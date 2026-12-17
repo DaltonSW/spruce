@@ -171,9 +171,12 @@ func (f Flatpak) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progres
 				Text: "(dry run — fetching only, not deploying)"}
 		}
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			f.runUpdate(ctx, events, u, plan.DryRun)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "flatpak", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "flatpak", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil

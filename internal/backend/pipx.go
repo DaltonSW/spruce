@@ -178,12 +178,15 @@ func (p Pipx) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 		}
 
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			if u.Pinned {
 				continue // never touch pinned packages; pipx would refuse anyway
 			}
 			p.runUpgrade(ctx, events, u)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "pipx", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "pipx", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil

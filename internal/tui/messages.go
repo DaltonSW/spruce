@@ -42,6 +42,7 @@ type checkDoneMsg struct{}
 type applyReadyMsg struct{ ch <-chan core.ProgressEvent }
 type applyEventMsg struct{ ev core.ProgressEvent }
 type applyDoneMsg struct{}
+type cancelTimeoutMsg struct{}
 type plansResolvedMsg struct {
 	seq   int
 	plans map[string]core.Plan
@@ -210,7 +211,10 @@ func startApplyCmd(ctx context.Context, plans map[string]core.Plan, byName map[s
 			go func(ch <-chan core.ProgressEvent) {
 				defer wg.Done()
 				for ev := range ch {
-					agg <- ev
+					select {
+					case agg <- ev:
+					case <-ctx.Done():
+					}
 				}
 			}(ch)
 		}

@@ -185,8 +185,9 @@ type Model struct {
 	planCache map[string]core.Plan
 
 	// Applying
-	applyCh  <-chan core.ProgressEvent
-	progress map[string]*srcState
+	applyCh    <-chan core.ProgressEvent
+	cancelling bool // Ctrl+C pressed during Apply; waiting briefly for cleanup
+	progress   map[string]*srcState
 	// applying is the exact selection handed to this apply run, read instead
 	// of m.selected so a single-package install shows only that package.
 	applying map[string][]core.Update
@@ -318,7 +319,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitForEvent(m.applyCh)
 
 	case applyDoneMsg:
+		if m.cancelling {
+			return m, tea.Quit
+		}
 		m.state = stateDone
+		return m, nil
+
+	case cancelTimeoutMsg:
+		if m.cancelling {
+			return m, tea.Quit
+		}
 		return m, nil
 
 	case plansResolvedMsg:
@@ -442,6 +452,13 @@ func (m *Model) seedApplyProgress() {
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.Cancel) {
 		m.cancel()
+		// During an active apply, wait briefly for backends to kill process
+		// groups / cancel D-Bus transactions before exiting. A second Ctrl+C
+		// quits immediately.
+		if m.state == stateApplying && m.applyCh != nil && !m.cancelling {
+			m.cancelling = true
+			return m, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} })
+		}
 		return m, tea.Quit
 	}
 

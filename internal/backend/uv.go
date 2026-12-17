@@ -112,9 +112,12 @@ func (u Uv) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEven
 		}
 
 		for _, up := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			u.runUpgrade(ctx, events, up)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "uv", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "uv", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil

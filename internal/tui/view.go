@@ -1409,7 +1409,10 @@ func (m Model) viewApplying() string {
 		}
 	}
 	status := dimStyle.Render(fmt.Sprintf("%d of %d package managers finished", done, total))
-	if m.state != stateDone {
+	switch {
+	case m.cancelling:
+		status = pinStyle.Render(fmt.Sprintf("%s cancelling…%spress ctrl+c again to force quit", m.spinner.View(), sep))
+	case m.state != stateDone:
 		status = dimStyle.Render(fmt.Sprintf("%s applying%s%s", m.spinner.View(), sep,
 			fmt.Sprintf("%d of %d package managers finished", done, total)))
 	}

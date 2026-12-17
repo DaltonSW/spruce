@@ -162,9 +162,12 @@ func (n Npm) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEve
 		}
 
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			n.runInstall(ctx, events, u, plan.DryRun)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "npm", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "npm", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil

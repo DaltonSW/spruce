@@ -194,9 +194,12 @@ func (g Go) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEven
 		}
 
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			g.runInstall(ctx, events, u)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "go", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "go", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil

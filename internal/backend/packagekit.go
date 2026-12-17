@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -115,6 +116,12 @@ func runTransaction(
 	for {
 		select {
 		case <-ctx.Done():
+			// Abort the daemon-side transaction rather than leaving an upgrade
+			// running after cancellation. Use a detached timeout since ctx is
+			// already done.
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = tx.CallWithContext(cancelCtx, pkTxIface+".Cancel", 0).Err
+			cancel()
 			return ctx.Err()
 		case sig := <-sigs:
 			if sig.Path != tpath {
@@ -328,7 +335,12 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 
 		// Polkit prompts here. Dry runs returned above and never reach this
 		// mutating call.
-		track := newPkApply(plan.Selected, func(ev core.ProgressEvent) { events <- ev })
+		track := newPkApply(plan.Selected, func(ev core.ProgressEvent) {
+			select {
+			case events <- ev:
+			case <-ctx.Done():
+			}
+		})
 		err = runTransaction(ctx, conn, tpath,
 			pkTxIface+".UpdatePackages", []any{pkFlagOnlyTrusted, ids}, track.signal)
 		if err != nil {

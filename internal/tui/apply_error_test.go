@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"go.dalton.dog/spruce/internal/core"
@@ -76,5 +77,56 @@ func TestPrepStatusShowsOnRow(t *testing.T) {
 	body := m.viewApplying()
 	if !strings.Contains(normalize(body), normalize("resolving dependencies…")) {
 		t.Fatalf("prep status not shown on the package row:\n%s", body)
+	}
+}
+
+// Pressing Ctrl+C during an active apply cancels the context and waits for
+// applyDoneMsg (so backends can clean up) before quitting; a second Ctrl+C
+// quits immediately.
+func TestCancelDuringApplyWaitsForCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := New(ctx, cancel, Options{})
+	m.state = stateApplying
+	m.applyCh = make(chan core.ProgressEvent)
+
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	tm, cmd := m.handleKey(ctrlC)
+	m = tm.(Model)
+	if ctx.Err() == nil {
+		t.Fatal("Ctrl+C must cancel ctx")
+	}
+	if !m.cancelling {
+		t.Fatal("first Ctrl+C during apply should enter cancelling state")
+	}
+	if cmd == nil {
+		t.Fatal("expected failsafe timeout command")
+	}
+
+	// Status line should clearly tell the user cancellation is underway.
+	m.width, m.height = 100, 24
+	u := core.Update{Name: "ripgrep", CurrentVersion: "14.0", NewVersion: "14.1", Source: "brew"}
+	m.discovered = []string{"brew"}
+	m.applying = map[string][]core.Update{"brew": {u}}
+	body := normalize(m.viewApplying())
+	if !strings.Contains(body, normalize("cancelling…")) || !strings.Contains(body, normalize("force quit")) {
+		t.Fatalf("expected cancelling indicator in apply view:\n%s", m.viewApplying())
+	}
+
+	// Once apply finishes draining, Update returns tea.Quit.
+	_, quitCmd := m.Update(applyDoneMsg{})
+	if quitCmd == nil {
+		t.Fatal("applyDoneMsg while cancelling should return tea.Quit")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg after applyDoneMsg, got %T", quitCmd())
+	}
+
+	// A second Ctrl+C while cancelling quits immediately.
+	_, forceCmd := m.handleKey(ctrlC)
+	if forceCmd == nil {
+		t.Fatal("second Ctrl+C should return tea.Quit")
+	}
+	if _, ok := forceCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg on second Ctrl+C, got %T", forceCmd())
 	}
 }
