@@ -738,3 +738,23 @@ func TestDependencyHoldsScroll(t *testing.T) {
 		t.Errorf("dependency not named on the spacer line:\n%s", after)
 	}
 }
+
+// Installing a single hovered package (`i`) when nothing is checked in
+// m.selected must still size the apply panel's columns from m.applying so the
+// package name and version are visible.
+func TestSingleInstallWithEmptySelectionShowsNameAndVersion(t *testing.T) {
+	m := gridModel(map[string]int{"brew": 3})
+	m.setAll(false)
+
+	target := m.sourceRows("brew")[0].update
+	m.applying = map[string][]core.Update{"brew": {target}}
+	m.state = stateApplying
+
+	body := m.viewApplying()
+	if !strings.Contains(body, target.Name) {
+		t.Errorf("single-install apply view missing package name %q:\n%s", target.Name, body)
+	}
+	if !strings.Contains(body, target.NewVersion) {
+		t.Errorf("single-install apply view missing target version %q:\n%s", target.NewVersion, body)
+	}
+}

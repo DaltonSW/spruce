@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"go.dalton.dog/spruce/internal/core"
 )
 
@@ -56,5 +58,64 @@ func TestPlansResolvedDerivesApplying(t *testing.T) {
 	}
 	if got := m.applying["brew"]; len(got) != 1 || got[0].Name != "acl" {
 		t.Errorf("applying not derived from plan.Selected: %+v", m.applying)
+	}
+}
+
+// Backing out of review/confirm invalidates the in-flight plan so a late
+// plansResolvedMsg from selection A can never overwrite or launch apply for
+// selection B.
+func TestStalePlansResolvedIgnored(t *testing.T) {
+	m := gridModel(map[string]int{"brew": 2})
+	pkgA := core.Update{Name: "acl", Source: "brew", Kind: "formula"}
+	pkgB := core.Update{Name: "vim", Source: "brew", Kind: "formula"}
+
+	// Start planning A in review.
+	m.state = stateReviewing
+	tm, _ := m.startPlanning(map[string][]core.Update{"brew": {pkgA}})
+	m = tm.(Model)
+	seqA := m.planSeq
+
+	// Back out of review; planning must stop and cancel.
+	tm, _ = m.keyReviewing(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = tm.(Model)
+	if m.planning {
+		t.Fatal("leaving review should clear planning")
+	}
+
+	// Start planning B, then commit immediately (parks in stateApplying).
+	m.state = stateReviewing
+	tm, _ = m.startPlanning(map[string][]core.Update{"brew": {pkgB}})
+	m = tm.(Model)
+	seqB := m.planSeq
+	m.state = stateApplying
+	m.applying = map[string][]core.Update{"brew": {pkgB}}
+
+	// Late arrival of A's plan must be ignored.
+	tm, cmd := m.onPlansResolved(plansResolvedMsg{
+		seq:   seqA,
+		plans: map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{pkgA}}},
+	})
+	m = tm.(Model)
+	if cmd != nil {
+		t.Fatal("stale plansResolvedMsg must not launch Apply")
+	}
+	if !m.planning {
+		t.Error("stale plansResolvedMsg should leave planning active for B")
+	}
+	if got := m.applying["brew"]; len(got) != 1 || got[0].Name != "vim" {
+		t.Errorf("stale plansResolvedMsg overwrote applying: %+v", m.applying)
+	}
+
+	// Arrival of B's plan proceeds normally.
+	tm, cmd = m.onPlansResolved(plansResolvedMsg{
+		seq:   seqB,
+		plans: map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{pkgB}}},
+	})
+	m = tm.(Model)
+	if m.planning || cmd == nil {
+		t.Errorf("current plansResolvedMsg should finish planning and launch apply: planning=%v cmd=%v", m.planning, cmd != nil)
+	}
+	if got := m.applying["brew"]; len(got) != 1 || got[0].Name != "vim" {
+		t.Errorf("applying = %+v, want [vim]", got)
 	}
 }

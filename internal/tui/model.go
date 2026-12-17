@@ -146,7 +146,7 @@ type Model struct {
 	rows       []row
 	discovered []string        // detected, non-ignored backends, in Available() order
 	checking   map[string]bool // backends whose Check() hasn't returned yet
-	checkCh    <-chan checkResult
+	checkGen   map[string]int  // per-backend check generation; drops stale in-flight results
 	selected   map[string]bool // keyed by Update.ID()
 	focus      int             // index into panels()
 
@@ -173,9 +173,12 @@ type Model struct {
 	// Reviewing / ConfirmInstall
 	// plans holds the resolved Plan per backend for the current confirm screen,
 	// reused as Apply's input so each backend is planned once. planning is true
-	// while resolvePlansCmd is in flight.
-	plans    map[string]core.Plan
-	planning bool
+	// while resolvePlansCmd is in flight; planSeq invalidates stale responses
+	// and planCancel aborts the in-flight resolution on cancel.
+	plans      map[string]core.Plan
+	planning   bool
+	planSeq    int
+	planCancel context.CancelFunc
 	// planCache memoizes single-package plans by Update.ID() so re-opening an
 	// install-one modal skips the brew dry-run. Cleared on restartChecks so
 	// versions can't go stale.
@@ -196,10 +199,11 @@ type Model struct {
 	logFailuresOnly bool
 
 	// Flags from the CLI.
-	autoYes bool // -y
-	demo    bool // --demo
-	dryRun  bool // --dry-run
-	version string
+	autoYes          bool // -y
+	autoApplyPending bool // one-shot -y trigger for the initial startup check
+	demo             bool // --demo
+	dryRun           bool // --dry-run
+	version          string
 
 	// updateVer is the launch-time release check result; nil until it returns.
 	updateVer *versionResult
@@ -230,25 +234,27 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
 	}))
 
 	return Model{
-		ctx:       ctx,
-		cancel:    cancel,
-		state:     stateDiscovering,
-		keys:      defaultKeys(),
-		spinner:   sp,
-		byName:    map[string]core.Backend{},
-		errs:      map[string]string{},
-		checking:  map[string]bool{},
-		selected:  map[string]bool{},
-		progress:  map[string]*srcState{},
-		tables:    map[string]*table.Model{},
-		planCache: map[string]core.Plan{},
-		autoYes:   opts.AutoYes,
-		demo:      opts.Demo,
-		dryRun:    opts.DryRun,
-		version:   opts.Version,
-		cfg:       opts.Config,
-		ticking:   true, // Init starts both tick loops
-		spinning:  true,
+		ctx:              ctx,
+		cancel:           cancel,
+		state:            stateDiscovering,
+		keys:             defaultKeys(),
+		spinner:          sp,
+		byName:           map[string]core.Backend{},
+		errs:             map[string]string{},
+		checking:         map[string]bool{},
+		checkGen:         map[string]int{},
+		selected:         map[string]bool{},
+		progress:         map[string]*srcState{},
+		tables:           map[string]*table.Model{},
+		planCache:        map[string]core.Plan{},
+		autoYes:          opts.AutoYes,
+		autoApplyPending: opts.AutoYes,
+		demo:             opts.Demo,
+		dryRun:           opts.DryRun,
+		version:          opts.Version,
+		cfg:              opts.Config,
+		ticking:          true, // Init starts both tick loops
+		spinning:         true,
 	}
 }
 
@@ -295,8 +301,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onAvailable(msg)
 
 	case checkStreamMsg:
-		m.checkCh = msg.ch
-		return m, waitForCheck(m.checkCh)
+		return m, waitForCheck(msg.ch)
 
 	case checkedMsg:
 		return m.onChecked(msg)
@@ -331,6 +336,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // If the user already committed to apply (-y, or Apply pressed before planning
 // finished), it launches the apply now.
 func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
+	if msg.seq != m.planSeq {
+		return m, nil
+	}
+	if m.planCancel != nil {
+		m.planCancel()
+		m.planCancel = nil
+	}
 	m.plans = msg.plans
 	m.planning = false
 	m.stampBrewConsent()
@@ -504,6 +516,7 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	for _, name := range m.discovered {
 		if b := m.byName[name]; b != nil {
 			backends = append(backends, b)
+			m.bumpCheckGen(name)
 			m.checking[name] = true
 		}
 	}
@@ -513,8 +526,8 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	m.errs = map[string]string{}
 	m.progress = map[string]*srcState{}
 	m.applying = nil
+	m.cancelPlanning()
 	m.plans = nil
-	m.planning = false
 	m.planCache = map[string]core.Plan{}
 	m.applyCh = nil
 	m.focus = 0
@@ -527,48 +540,51 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	if len(backends) == 0 {
 		return m, nil
 	}
-	return m, tea.Batch(startCheckCmd(m.ctx, backends), m.ensureTick())
+	return m, tea.Batch(startCheckCmd(m.ctx, backends, m.checkGen), m.ensureTick())
 }
 
 // returnToUpdates is the fast return from the Done screen: it reuses cached
 // rows instead of re-running Check, pruning only cleanly applied packages so
-// failures can be retried.
+// failures can be retried. Dry runs never mutated the system, so nothing is
+// pruned.
 func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 	// A backend-wide failure (st.failed) means nothing ran, so keep all its
 	// items; otherwise keep only the items that individually errored.
-	remove := map[string]bool{}
-	for name, ups := range m.applying {
-		st := m.progress[name]
-		if st == nil || !st.finished || st.failed {
-			continue
-		}
-		for _, u := range ups {
-			if st.failedItems[u.Name] {
+	if !m.dryRun {
+		remove := map[string]bool{}
+		for name, ups := range m.applying {
+			st := m.progress[name]
+			if st == nil || !st.finished || st.failed {
 				continue
 			}
-			remove[u.ID()] = true
+			for _, u := range ups {
+				if st.failedItems[u.Name] {
+					continue
+				}
+				remove[u.ID()] = true
+			}
 		}
-	}
 
-	if len(remove) > 0 {
-		kept := m.rows[:0:0]
-		for _, r := range m.rows {
-			id := r.update.ID()
-			if remove[id] {
-				delete(m.selected, id)
-				delete(m.planCache, id)
-				continue
+		if len(remove) > 0 {
+			kept := m.rows[:0:0]
+			for _, r := range m.rows {
+				id := r.update.ID()
+				if remove[id] {
+					delete(m.selected, id)
+					delete(m.planCache, id)
+					continue
+				}
+				kept = append(kept, r)
 			}
-			kept = append(kept, r)
+			m.rows = kept
 		}
-		m.rows = kept
 	}
 
 	// Reset only per-apply-run state; keep discovery and the surviving selection.
 	m.progress = map[string]*srcState{}
 	m.applying = nil
+	m.cancelPlanning()
 	m.plans = nil
-	m.planning = false
 	m.applyCh = nil
 	m.installTarget = nil
 	m.globalLog = nil
@@ -671,17 +687,31 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// cancelPlanning invalidates any in-flight resolvePlansCmd and cancels its
+// context so stale responses are dropped when the user leaves a modal or starts
+// a new plan.
+func (m *Model) cancelPlanning() {
+	m.planSeq++
+	m.planning = false
+	if m.planCancel != nil {
+		m.planCancel()
+		m.planCancel = nil
+	}
+}
+
 // startPlanning resolves the Plan for sel: instantly when fully cached,
 // otherwise in the background until plansResolvedMsg lands.
 func (m Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd) {
+	m.cancelPlanning()
 	if plans, ok := m.cachedPlans(sel); ok {
 		m.plans = plans
-		m.planning = false
 		return m, nil
 	}
 	m.plans = nil
 	m.planning = true
-	return m, tea.Batch(resolvePlansCmd(m.ctx, sel, m.byName), m.ensureTick())
+	planCtx, cancel := context.WithCancel(m.ctx)
+	m.planCancel = cancel
+	return m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, sel, m.byName), m.ensureTick())
 }
 
 // cachedPlans returns cached Plans for sel, succeeding only when every
@@ -726,6 +756,8 @@ func (m *Model) setFocus(i int) {
 func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
+		m.cancelPlanning()
+		m.plans = nil
 		m.state = stateSelecting
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
@@ -742,6 +774,8 @@ func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
+		m.cancelPlanning()
+		m.plans = nil
 		m.state = stateSelecting
 		m.installTarget = nil
 	case key.Matches(msg, m.keys.DryRun):
@@ -838,7 +872,27 @@ func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 	if len(toCheck) == 0 {
 		return *m, nil
 	}
-	return *m, tea.Batch(startCheckCmd(m.ctx, toCheck), m.ensureTick())
+	return *m, tea.Batch(startCheckCmd(m.ctx, toCheck, m.checkGen), m.ensureTick())
+}
+
+func (m *Model) bumpCheckGen(name string) {
+	if m.checkGen == nil {
+		m.checkGen = map[string]int{}
+	}
+	m.checkGen[name]++
+}
+
+func (m *Model) dropSourceRows(name string) {
+	kept := m.rows[:0:0]
+	for _, r := range m.rows {
+		if r.source == name {
+			delete(m.selected, r.update.ID())
+			delete(m.planCache, r.update.ID())
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.rows = kept
 }
 
 // toggleIgnored flips whether name is ignored, persists it (except in --demo),
@@ -854,13 +908,15 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 
 	if m.cfg.IsIgnored(name) {
 		delete(m.cfg.IgnoredBackends, name)
+		delete(m.errs, name)
 		if !slices.Contains(m.discovered, name) {
 			m.discovered = append(m.discovered, name)
 		}
 		cmds := []tea.Cmd{m.ensureTick()}
 		if b, ok := m.byName[name]; ok {
+			m.bumpCheckGen(name)
 			m.checking[name] = true
-			cmds = append(cmds, startCheckCmd(m.ctx, []core.Backend{b}))
+			cmds = append(cmds, startCheckCmd(m.ctx, []core.Backend{b}, m.checkGen))
 		}
 		if !m.demo {
 			cmds = append(cmds, saveConfigCmd(m.cfg))
@@ -870,19 +926,12 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 	}
 
 	m.cfg.IgnoredBackends[name] = true
+	m.bumpCheckGen(name)
 	m.discovered = slices.DeleteFunc(m.discovered, func(s string) bool { return s == name })
 	delete(m.checking, name)
+	delete(m.errs, name)
 	delete(m.progress, name)
-	kept := m.rows[:0:0]
-	for _, r := range m.rows {
-		if r.source == name {
-			delete(m.selected, r.update.ID())
-			delete(m.planCache, r.update.ID())
-			continue
-		}
-		kept = append(kept, r)
-	}
-	m.rows = kept
+	m.dropSourceRows(name)
 	m.syncAllPanels()
 	if m.demo {
 		return nil
@@ -894,10 +943,15 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	r := msg.result
 	name := r.Backend.Name()
+	if msg.gen != m.checkGen[name] || m.cfg.IsIgnored(name) {
+		return *m, waitForCheck(msg.ch)
+	}
 	delete(m.checking, name)
+	m.dropSourceRows(name)
 	if r.Err != nil {
 		m.errs[name] = r.Err.Error()
 	} else {
+		delete(m.errs, name)
 		for _, u := range r.Updates {
 			m.rows = append(m.rows, row{source: name, update: u})
 			// Default: everything selectable is selected; pinned stays off.
@@ -905,18 +959,27 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.syncAllPanels()
-	return *m, waitForCheck(m.checkCh)
+	return *m, waitForCheck(msg.ch)
 }
 
-// onCheckDone fires once every backend has reported; -y applies from here.
+// onCheckDone fires once a check stream closes; -y auto-applies once after
+// the initial startup checks finish.
 func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
-	m.checkCh = nil
-	if m.autoYes && m.anySelected() {
-		// Park in Applying so the spinner shows while plans resolve;
-		// onPlansResolved launches the apply.
-		m.planning = true
-		m.state = stateApplying
-		return *m, tea.Batch(resolvePlansCmd(m.ctx, m.selectionByBackend(), m.byName), m.ensureTick())
+	if len(m.checking) > 0 {
+		return *m, nil
+	}
+	if m.autoApplyPending {
+		m.autoApplyPending = false
+		if m.state == stateSelecting && m.anySelected() {
+			// Park in Applying so the spinner shows while plans resolve;
+			// onPlansResolved launches the apply.
+			m.cancelPlanning()
+			m.planning = true
+			m.state = stateApplying
+			planCtx, cancel := context.WithCancel(m.ctx)
+			m.planCancel = cancel
+			return *m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName), m.ensureTick())
+		}
 	}
 	return *m, nil
 }

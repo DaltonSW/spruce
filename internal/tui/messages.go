@@ -24,14 +24,28 @@ func tickCmd() tea.Cmd {
 // checkResult is one backend's Check outcome, streamed in as it completes.
 type checkResult = backend.CheckResult
 
+// checkItem pairs a backend's Check outcome with the per-backend generation
+// active when the check started, so stale results are ignored.
+type checkItem struct {
+	result checkResult
+	gen    int
+}
+
 type availableMsg struct{ backends []core.Backend }
-type checkStreamMsg struct{ ch <-chan checkResult }
-type checkedMsg struct{ result checkResult }
+type checkStreamMsg struct{ ch <-chan checkItem }
+type checkedMsg struct {
+	ch     <-chan checkItem
+	result checkResult
+	gen    int
+}
 type checkDoneMsg struct{}
 type applyReadyMsg struct{ ch <-chan core.ProgressEvent }
 type applyEventMsg struct{ ev core.ProgressEvent }
 type applyDoneMsg struct{}
-type plansResolvedMsg struct{ plans map[string]core.Plan }
+type plansResolvedMsg struct {
+	seq   int
+	plans map[string]core.Plan
+}
 type tickMsg struct{}
 
 type versionResult = version.Result
@@ -61,32 +75,46 @@ func checkVersionCmd(ctx context.Context, current string) tea.Cmd {
 }
 
 // startCheckCmd runs Check on every backend concurrently, streaming each
-// result as it finishes.
-func startCheckCmd(ctx context.Context, backends []core.Backend) tea.Cmd {
+// result as it finishes along with the backend's check generation snapshot.
+func startCheckCmd(ctx context.Context, backends []core.Backend, gens map[string]int) tea.Cmd {
+	type target struct {
+		b   core.Backend
+		gen int
+	}
+	targets := make([]target, len(backends))
+	for i, b := range backends {
+		targets[i] = target{b: b, gen: gens[b.Name()]}
+	}
 	return func() tea.Msg {
-		ch := make(chan checkResult, len(backends))
+		ch := make(chan checkItem, len(targets))
 		var wg sync.WaitGroup
-		for _, b := range backends {
+		for _, t := range targets {
 			wg.Add(1)
-			go func(b core.Backend) {
+			go func(t target) {
 				defer wg.Done()
-				ups, err := b.Check(ctx)
-				ch <- checkResult{Backend: b, Updates: ups, Err: err}
-			}(b)
+				ups, err := t.b.Check(ctx)
+				ch <- checkItem{
+					result: checkResult{Backend: t.b, Updates: ups, Err: err},
+					gen:    t.gen,
+				}
+			}(t)
 		}
 		go func() { wg.Wait(); close(ch) }()
 		return checkStreamMsg{ch: ch}
 	}
 }
 
-// waitForCheck pulls the next Check result; re-issued after each one.
-func waitForCheck(ch <-chan checkResult) tea.Cmd {
+// waitForCheck pulls the next Check result from ch; re-issued after each one.
+func waitForCheck(ch <-chan checkItem) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
 	return func() tea.Msg {
-		r, ok := <-ch
+		item, ok := <-ch
 		if !ok {
 			return checkDoneMsg{}
 		}
-		return checkedMsg{result: r}
+		return checkedMsg{ch: ch, result: item.result, gen: item.gen}
 	}
 }
 
@@ -131,7 +159,7 @@ func saveConfigCmd(cfg config.Config) tea.Cmd {
 // resolvePlansCmd resolves every selected backend's Plan concurrently, off the
 // UI loop since Plan can be slow (`brew upgrade --dry-run`). The result is
 // reused as Apply's input, so each backend is planned once per run.
-func resolvePlansCmd(ctx context.Context, sel map[string][]core.Update, byName map[string]core.Backend) tea.Cmd {
+func resolvePlansCmd(ctx context.Context, seq int, sel map[string][]core.Update, byName map[string]core.Backend) tea.Cmd {
 	return func() tea.Msg {
 		plans := map[string]core.Plan{}
 		var mu sync.Mutex
@@ -156,7 +184,7 @@ func resolvePlansCmd(ctx context.Context, sel map[string][]core.Update, byName m
 			}(name, b, ups)
 		}
 		wg.Wait()
-		return plansResolvedMsg{plans: plans}
+		return plansResolvedMsg{seq: seq, plans: plans}
 	}
 }
 

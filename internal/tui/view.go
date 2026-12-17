@@ -1858,13 +1858,12 @@ func (m Model) applyColWidthsFor(src string) (nameW, newW int) {
 	if barW := applyBarWidth(contentW); barW > 0 {
 		colW = contentW - barW - 2
 	}
-	sel := m.selectionByBackend()
 	var pkgs []core.Update
 	if m.panelWidth(src) < m.width {
-		pkgs = sel[src]
+		pkgs = m.applying[src]
 	} else {
 		for _, s := range m.appliedSources() {
-			pkgs = append(pkgs, sel[s]...)
+			pkgs = append(pkgs, m.applying[s]...)
 		}
 	}
 	return applyColumns(pkgs, colW)
