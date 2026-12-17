@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 )
@@ -24,6 +25,12 @@ func (c Config) IsIgnored(name string) bool {
 	return c.IgnoredBackends[name]
 }
 
+// Clone returns a deep copy of c so it can be passed safely to another goroutine.
+func (c Config) Clone() Config {
+	c.IgnoredBackends = maps.Clone(c.IgnoredBackends)
+	return c
+}
+
 // Path returns the config file location: $SPRUCE_CONFIG_FILE if set, else
 // os.UserConfigDir()/spruce/config.json.
 func Path() (string, error) {
@@ -32,7 +39,7 @@ func Path() (string, error) {
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("Resolve config directory: %w", err)
+		return "", fmt.Errorf("resolve config directory: %w", err)
 	}
 	return filepath.Join(dir, "spruce", "config.json"), nil
 }
@@ -49,35 +56,55 @@ func Load() (Config, error) {
 		return Config{}, nil
 	}
 	if err != nil {
-		return Config{}, fmt.Errorf("Read config file: %w", err)
+		return Config{}, fmt.Errorf("read config file: %w", err)
 	}
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return Config{}, fmt.Errorf("Parse config file: %w", err)
+		return Config{}, fmt.Errorf("parse config file: %w", err)
 	}
 	return cfg, nil
 }
 
-// Save writes the config file atomically (temp file + rename), creating its
-// parent directory if needed.
+// Save writes the config file atomically (unique temp file + rename), creating
+// its parent directory if needed.
 func Save(cfg Config) error {
 	path, err := Path()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("Create config directory: %w", err)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return fmt.Errorf("Encode config: %w", err)
+		return fmt.Errorf("encode config: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("Write config file: %w", err)
+	f, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config file: %w", err)
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write config file: %w", err)
+	}
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("chmod config file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close config file: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("Rename config file: %w", err)
+		return fmt.Errorf("rename config file: %w", err)
 	}
+	cleanup = false
 	return nil
 }

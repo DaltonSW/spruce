@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"go.dalton.dog/spruce/internal/config"
@@ -76,5 +78,50 @@ func TestToggleIgnoredRoundTrip(t *testing.T) {
 	}
 	if !m.checking["npm"] {
 		t.Error("un-ignoring should re-trigger a Check for npm")
+	}
+}
+
+// saveConfigCmd must snapshot IgnoredBackends before returning its background
+// command so subsequent toggles on the UI goroutine never race with JSON
+// encoding.
+func TestSaveConfigCmdDoesNotRaceWithToggle(t *testing.T) {
+	t.Setenv("SPRUCE_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+
+	m := New(context.TODO(), func() {}, Options{})
+	m.width, m.height = 100, 30
+	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}})
+	m = tm.(Model)
+
+	var wg sync.WaitGroup
+	for range 20 {
+		m.toggleIgnored("npm")
+		cmd := saveConfigCmd(m.cfg)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd()
+		}()
+	}
+	wg.Wait()
+}
+
+// If an earlier saveConfigCmd goroutine executes after a newer one, it must
+// not overwrite the newer config on disk.
+func TestSaveConfigCmdDropsOutOfOrderSave(t *testing.T) {
+	t.Setenv("SPRUCE_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+
+	older := saveConfigCmd(config.Config{IgnoredBackends: map[string]bool{"npm": true}})
+	newer := saveConfigCmd(config.Config{IgnoredBackends: map[string]bool{"npm": false}})
+
+	// Execute out of order: newer first, then older.
+	newer()
+	older()
+
+	got, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if got.IsIgnored("npm") {
+		t.Fatal("stale saveConfigCmd overwrote newer snapshot on disk")
 	}
 }

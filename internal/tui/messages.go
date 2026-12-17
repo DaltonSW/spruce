@@ -102,11 +102,28 @@ func waitForEvent(ch <-chan core.ProgressEvent) tea.Cmd {
 	}
 }
 
-// saveConfigCmd persists cfg in the background. Best-effort: a failed write
-// just means spruce asks again next run.
+var (
+	configSaveMu  sync.Mutex
+	configSaveSeq uint64
+)
+
+// saveConfigCmd persists a snapshot of cfg in the background, serialized by
+// sequence number so an older goroutine running late can never overwrite a
+// newer snapshot. Best-effort: a failed write just means spruce asks again
+// next run.
 func saveConfigCmd(cfg config.Config) tea.Cmd {
+	snapshot := cfg.Clone()
+	configSaveMu.Lock()
+	configSaveSeq++
+	seq := configSaveSeq
+	configSaveMu.Unlock()
 	return func() tea.Msg {
-		_ = config.Save(cfg)
+		configSaveMu.Lock()
+		defer configSaveMu.Unlock()
+		if seq < configSaveSeq {
+			return nil
+		}
+		_ = config.Save(snapshot)
 		return nil
 	}
 }
