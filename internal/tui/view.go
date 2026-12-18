@@ -5,10 +5,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/progress"
 	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -99,7 +99,18 @@ var (
 	bannerWidth int
 )
 
+// gradLUT precomputes SGR foreground escape sequences around gradPalette so
+// gradientBox avoids HCL blending and lipgloss style allocations at 30fps.
+const gradLUTLen = 256
+
+var gradLUT [gradLUTLen]string
+
 func init() {
+	for i := range gradLUTLen {
+		r, g, b := loopColor(float64(i) / float64(gradLUTLen)).RGB255()
+		gradLUT[i] = fmt.Sprintf("\x1b[38;2;%d;%d;%dm", r, g, b)
+	}
+
 	font, err := ansifonts.LoadFont(bannerFont)
 	if err != nil {
 		return // leave bannerLines nil → plain-title fallback
@@ -165,13 +176,31 @@ func (m Model) versionNotice() string {
 	return strings.Join(lines, "\n")
 }
 
-// firstColumnWidth is the first panel column's bordered width.
-func (m Model) firstColumnWidth() int {
-	cols := m.currentLayout()
+// firstColW returns the first panel column's bordered width from an already
+// computed layout, falling back to fallback (at least 1).
+func firstColW(cols []column, fallback int) int {
 	if len(cols) > 0 && len(cols[0].boxes) > 0 {
 		return cols[0].boxes[0].w
 	}
-	return max(m.width, 1)
+	return max(fallback, 1)
+}
+
+// firstColumnWidth is the first panel column's bordered width.
+func (m Model) firstColumnWidth() int {
+	return firstColW(m.currentLayout(), m.width)
+}
+
+// headerNoticeCount returns the number of lines headerNoticeLines will emit,
+// without allocating or running gradientText during layout passes.
+func (m Model) headerNoticeCount() int {
+	n := 0
+	if m.updateVer != nil && m.updateVer.Available {
+		n += strings.Count(m.updateVer.Latest, "\n") + 1
+	}
+	if m.version != "" {
+		n += strings.Count(m.version, "\n") + 1
+	}
+	return n
 }
 
 // headerNoticeLines is versionNotice, truncated to fit innerW.
@@ -197,7 +226,39 @@ func centerLine(ln string, w int) string {
 // headerBox renders the logo (plus version notice) in a bordered box the
 // width of the first panel column, so it reads as one more panel.
 func (m Model) headerBox() string {
-	colW := m.firstColumnWidth()
+	return m.headerBoxFor(m.firstColumnWidth())
+}
+
+type headerCacheKey struct {
+	colW        int
+	version     string
+	updateAvail bool
+	updateLat   string
+}
+
+var (
+	headerCacheMu  sync.Mutex
+	headerCacheK   headerCacheKey
+	headerCacheVal string
+)
+
+// headerBoxFor renders headerBox at a precomputed column width, avoiding a
+// duplicate layout pass when the caller already computed the grid. Results are
+// cached by (colW, version, updateVer) since the banner is static at 30fps.
+func (m Model) headerBoxFor(colW int) string {
+	key := headerCacheKey{colW: colW, version: m.version}
+	if m.updateVer != nil && m.updateVer.Available {
+		key.updateAvail = true
+		key.updateLat = m.updateVer.Latest
+	}
+	headerCacheMu.Lock()
+	if headerCacheVal != "" && headerCacheK == key {
+		out := headerCacheVal
+		headerCacheMu.Unlock()
+		return out
+	}
+	headerCacheMu.Unlock()
+
 	innerW := max(colW-2, 4)
 
 	content := headerContent(innerW)
@@ -209,10 +270,12 @@ func (m Model) headerBox() string {
 		lines = append(lines, centerLine(ln, innerW))
 	}
 
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(colAccent)).
-		Render(strings.Join(lines, "\n"))
+	out := drawBox(lines, innerW, lipgloss.RoundedBorder(), colAccent)
+	headerCacheMu.Lock()
+	headerCacheK = key
+	headerCacheVal = out
+	headerCacheMu.Unlock()
+	return out
 }
 
 // headerView is headerBox with a blank top-padding line, for screens with no
@@ -228,7 +291,7 @@ func (m Model) headerHeight(width int) int {
 	if len(bannerLines) > 0 && bannerWidth <= innerW {
 		contentH = len(bannerLines)
 	}
-	return contentH + len(m.headerNoticeLines(innerW)) + 2 // + border
+	return contentH + m.headerNoticeCount() + 2 // + border
 }
 
 func (m Model) View() tea.View {
@@ -277,8 +340,26 @@ func (m Model) viewSelecting() string {
 	if m.focus >= 0 && m.focus < len(ps) {
 		focusedSrc = ps[m.focus]
 	}
-	grid := m.renderColumns(m.selectLayout(), m.headerBox(), func(box panelBox) string {
-		return m.renderPanel(box.src, box.w, box.h, box.index, box.src == focusedSrc)
+	bySource := m.rowsBySource()
+	cols := m.selectLayoutWith(ps, bySource)
+	header := m.headerBoxFor(firstColW(cols, m.width))
+	// Full-width stacked panels share column widths across every backend; cache
+	// those widths once for the frame rather than rescanning m.rows per panel.
+	var sharedCols [4]int
+	sharedColsReady := false
+	grid := m.renderColumns(cols, header, func(box panelBox) string {
+		innerW := max(box.w-2, 8)
+		contentW := max(innerW-panelGutter, 4)
+		var colW *[4]int
+		if box.w >= m.width {
+			if !sharedColsReady {
+				n, c, nv, s := panelColumns(m.rows, contentW)
+				sharedCols = [4]int{n, c, nv, s}
+				sharedColsReady = true
+			}
+			colW = &sharedCols
+		}
+		return m.renderPanel(box.src, bySource[box.src], box.w, box.h, box.index, box.src == focusedSrc, colW)
 	})
 
 	var b strings.Builder
@@ -333,6 +414,16 @@ func (m Model) selectedBytes() int64 {
 		}
 	}
 	return b
+}
+
+// rowsBySource partitions m.rows by backend name in a single pass so layout
+// and per-panel rendering don't rescan m.rows for every backend.
+func (m Model) rowsBySource() map[string][]row {
+	out := make(map[string][]row)
+	for _, r := range m.rows {
+		out[r.source] = append(out[r.source], r)
+	}
+	return out
 }
 
 // sourceRows returns the rows belonging to one backend, in list order.
@@ -585,8 +676,12 @@ func (m Model) columnLayout(sources []string, content []int, packAvailH, fitAvai
 
 // selectLayout is the column layout for the Selecting screen.
 func (m Model) selectLayout() []column {
+	return m.selectLayoutWith(m.panels(), m.rowsBySource())
+}
+
+func (m Model) selectLayoutWith(ps []string, bySource map[string][]row) []column {
 	avail := m.selectAvailHeight()
-	return m.columnLayout(m.panels(), m.panelContentLines(), avail, avail, minStackPanelH, nil)
+	return m.columnLayout(ps, m.panelContentLinesWith(ps, bySource), avail, avail, minStackPanelH, nil)
 }
 
 // applyLayout is the column layout for the Applying screen, with the activity
@@ -736,11 +831,10 @@ func (m Model) panelTotalHeight(src string) int {
 	return m.selectAvailHeight()
 }
 
-// panelContentLines is how many content lines each panel wants, excluding
+// panelContentLinesWith is how many content lines each panel wants, excluding
 // border and header: its update count, or 1 for a checking, errored, or
 // up-to-date panel.
-func (m Model) panelContentLines() []int {
-	ps := m.panels()
+func (m Model) panelContentLinesWith(ps []string, bySource map[string][]row) []int {
 	out := make([]int, len(ps))
 	for i, s := range ps {
 		_, errored := m.errs[s]
@@ -748,7 +842,7 @@ func (m Model) panelContentLines() []int {
 		case m.checking[s] || errored:
 			out[i] = 1
 		default:
-			out[i] = max(len(m.sourceRows(s)), 1)
+			out[i] = max(len(bySource[s]), 1)
 		}
 	}
 	return out
@@ -762,17 +856,6 @@ func panelRows(rowCount, contentH int) (rowCap int, showStatus bool) {
 		return contentH - 1, true
 	}
 	return contentH, false
-}
-
-// panelInnerWFor is src's panel width minus its border. Mirrors renderPanel's
-// innerW, but sized to the panel's column rather than the full terminal.
-func (m Model) panelInnerWFor(src string) int {
-	return max(m.panelWidth(src)-2, 8)
-}
-
-// panelContentWFor is the writable width inside src's panel, less the gutter.
-func (m Model) panelContentWFor(src string) int {
-	return max(m.panelInnerWFor(src)-panelGutter, 4)
 }
 
 // panelRowsFor is panelRows for src's panel, mirroring renderPanel's
@@ -793,8 +876,8 @@ func (m Model) focusedSource() string {
 }
 
 // tableFor returns the table.Model backing src's panel, creating it on first
-// use. The table owns cursor + scroll; rows are pre-rendered into one
-// full-width column, so its Cell/Selected styles are no-ops.
+// use. The table tracks cursor bounds and page height while renderPanel renders
+// only the visible window of rows directly.
 func (m *Model) tableFor(src string) *table.Model {
 	if t, ok := m.tables[src]; ok {
 		return t
@@ -810,61 +893,82 @@ func (m *Model) tableFor(src string) *table.Model {
 	return &t
 }
 
-// syncTable resizes src's table to its panel and rebuilds every row so the
-// cursor marker and checkboxes track state. Call after any rows, selection,
-// focus, or layout change.
+// syncTableSize keeps t's row count and page height aligned with its panel
+// without pre-rendering off-screen rows into bubbles/table.
+func syncTableSize(t *table.Model, rowCount, rowCap int) {
+	if wantH := rowCap + 1; t.Height() != wantH {
+		t.SetHeight(wantH) // +1 for the table's (blank) header line
+	}
+	if len(t.Rows()) != rowCount {
+		t.SetRows(make([]table.Row, rowCount))
+	}
+	// Syncing with 0 rows drives the cursor to -1 (bubbles' SetRows underflow);
+	// restore it once rows arrive.
+	if t.Cursor() < 0 && rowCount > 0 {
+		t.SetCursor(0)
+	}
+}
+
+// scrollOffsetFor keeps src's scroll window anchored around cur within rowCap.
+func (m Model) scrollOffsetFor(src string, cur, rowCap, total int) int {
+	maxOff := max(total-rowCap, 0)
+	off := 0
+	if m.tableOffsets != nil {
+		off = m.tableOffsets[src]
+	}
+	if cur < off {
+		off = cur
+	} else if cur >= off+rowCap {
+		off = cur - rowCap + 1
+	}
+	off = clampInt(off, 0, maxOff)
+	if m.tableOffsets != nil {
+		m.tableOffsets[src] = off
+	}
+	return off
+}
+
+// syncTable updates src's table row count and height so cursor movement and
+// paging match its panel.
 func (m *Model) syncTable(src string) {
 	if src == "" {
 		return
 	}
-	t := m.tableFor(src)
-	contentW := m.panelContentWFor(src)
-	rowCap, _ := m.panelRowsFor(src)
-
-	t.SetColumns([]table.Column{{Title: "", Width: contentW}})
-	t.SetWidth(contentW)
-	t.SetHeight(rowCap + 1) // +1 for the table's (blank) header line
-
 	rs := m.sourceRows(src)
-	// Syncing with 0 rows drives the cursor to -1 (bubbles' SetRows underflow),
-	// which clips the last row until the user navigates. Restore it.
-	if t.Cursor() < 0 && len(rs) > 0 {
-		t.SetCursor(0)
-	}
-	focused := src == m.focusedSource()
-	cur := t.Cursor()
-	// Full-width panels stack and share one width, so they size columns from
-	// every backend's rows to line up; a tiled panel sizes from its own rows.
-	colRows := m.rows
-	if m.panelWidth(src) < m.width {
-		colRows = m.sourceRows(src)
-	}
-	nameW, curW, newW, sizeW := panelColumns(colRows, contentW)
-	rows := make([]table.Row, len(rs))
-	for i, r := range rs {
-		rows[i] = table.Row{m.renderPanelRow(r, focused && i == cur, nameW, curW, newW, sizeW)}
-	}
-	t.SetRows(rows)
+	rowCap, _ := m.panelRowsFor(src)
+	syncTableSize(m.tableFor(src), len(rs), rowCap)
 }
 
-// syncAllPanels clamps focus and resyncs every table — needed after a resize
-// or new results, since one growing panel reflows every panel's height.
+// syncAllPanels clamps focus and resyncs every table using one shared layout
+// pass — needed after a resize or new results, since one growing panel reflows
+// every panel's height.
 func (m *Model) syncAllPanels() {
-	if m.focus >= len(m.panels()) {
+	ps := m.panels()
+	if m.focus >= len(ps) {
 		m.focus = 0
 	}
-	for _, s := range m.panelSources() {
-		m.syncTable(s)
+	if len(ps) == 0 {
+		return
+	}
+	bySource := m.rowsBySource()
+	cols := m.selectLayoutWith(ps, bySource)
+	for _, col := range cols {
+		for _, box := range col.boxes {
+			innerH := max(box.h-2, 1)
+			contentH := max(innerH-1, 1)
+			n := len(bySource[box.src])
+			rowCap, _ := panelRows(n, contentH)
+			syncTableSize(m.tableFor(box.src), n, rowCap)
+		}
 	}
 }
 
 // renderPanel draws one backend's box at exactly totalW × totalH: every
 // content line is padded and counted so the grid stays aligned.
-func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) string {
+func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focused bool, sharedCols *[4]int) string {
 	innerW := max(totalW-2, 8)
 	innerH := max(totalH-2, 1)
 	contentW := max(innerW-panelGutter, 4)
-	rs := m.sourceRows(src)
 
 	sel := 0
 	for _, r := range rs {
@@ -895,31 +999,30 @@ func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) 
 		fillCentered(&lines, contentH, contentW, okStyle.Render("Everything up-to-date!"))
 	default:
 		rowCap, showStatus := panelRows(len(rs), contentH)
-		m.syncTable(src)
 		t := m.tableFor(src)
+		syncTableSize(t, len(rs), rowCap)
+		cur := clampInt(t.Cursor(), 0, len(rs)-1)
+		off := m.scrollOffsetFor(src, cur, rowCap, len(rs))
 
-		// table.View() is a blank header line + viewport; drop the header and
-		// keep exactly rowCap lines so the border wraps to an exact size.
-		tv := strings.Split(t.View(), "\n")
-		var body []string
-		if len(tv) > 1 {
-			body = tv[1:]
+		var nameW, curW, newW, sizeW int
+		if sharedCols != nil {
+			nameW, curW, newW, sizeW = sharedCols[0], sharedCols[1], sharedCols[2], sharedCols[3]
+		} else {
+			nameW, curW, newW, sizeW = panelColumns(rs, contentW)
 		}
-		for i := range body {
-			body[i] = padRight(body[i], contentW)
+
+		// Render only the visible slice rather than styling every off-screen row.
+		end := min(off+rowCap, len(rs))
+		for i := off; i < end; i++ {
+			lines = append(lines, padRight(m.renderPanelRow(rs[i], focused && i == cur, nameW, curW, newW, sizeW), contentW))
 		}
-		for len(body) < rowCap {
-			body = append(body, padRight("", contentW))
+		for i := end - off; i < rowCap; i++ {
+			lines = append(lines, padRight("", contentW))
 		}
-		lines = append(lines, body[:rowCap]...)
 
 		if showStatus {
-			// The table hides its scroll offset, so approximate the hidden
-			// counts from the cursor and capacity.
-			cur := t.Cursor()
-			maxOff := max(len(rs)-rowCap, 0)
-			above := min(max(cur-(rowCap-1), 0), maxOff)
-			below := max(len(rs)-rowCap-above, 0)
+			above := off
+			below := max(len(rs)-rowCap-off, 0)
 			status := fmt.Sprintf("↑ %d   ↓ %d", above, below)
 			lines = append(lines, padRight(dimStyle.Render(status), contentW))
 		}
@@ -933,25 +1036,46 @@ func (m Model) renderPanel(src string, totalW, totalH, index int, focused bool) 
 	if checking {
 		return gradientBox(lines, innerW, innerH, float64(m.tick)*0.03)
 	}
-	return solidBox(lines, focused, m.sourceColor(src))
+	return solidBox(lines, innerW, focused, m.sourceColor(src))
+}
+
+// drawBox wraps pre-padded content lines (each innerW wide) in a solid border
+// without re-measuring every rune of the body via lipgloss.Style.Render.
+func drawBox(content []string, innerW int, border lipgloss.Border, fg string) string {
+	style := lipgloss.NewStyle().Foreground(lipgloss.Color(fg))
+	horiz := strings.Repeat(border.Top, innerW)
+	top := style.Render(border.TopLeft + horiz + border.TopRight)
+	bot := style.Render(border.BottomLeft + horiz + border.BottomRight)
+	side := style.Render(border.Left)
+
+	var b strings.Builder
+	b.Grow(len(top) + len(bot) + len(content)*(innerW+len(side)*2+4))
+	b.WriteString(top)
+	b.WriteByte('\n')
+	for _, ln := range content {
+		b.WriteString(side)
+		b.WriteString(ln)
+		b.WriteString(side)
+		b.WriteByte('\n')
+	}
+	b.WriteString(bot)
+	return b.String()
 }
 
 // solidBox borders content in the backend's color: full color and a thick
 // border when focused, dimmed and rounded otherwise. No color falls back to
 // the accent (focused) or dim (unfocused).
-func solidBox(content []string, focused bool, color string) string {
-	style := lipgloss.NewStyle()
+func solidBox(content []string, innerW int, focused bool, color string) string {
 	switch {
 	case focused && color != "":
-		style = style.Border(lipgloss.ThickBorder()).BorderForeground(lipgloss.Color(color))
+		return drawBox(content, innerW, lipgloss.ThickBorder(), color)
 	case focused:
-		style = style.Border(lipgloss.ThickBorder()).BorderForeground(lipgloss.Color(colAccent))
+		return drawBox(content, innerW, lipgloss.ThickBorder(), colAccent)
 	case color != "":
-		style = style.Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(dimColor(color)))
+		return drawBox(content, innerW, lipgloss.RoundedBorder(), dimColor(color))
 	default:
-		style = style.Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(dimBorder))
+		return drawBox(content, innerW, lipgloss.RoundedBorder(), dimBorder)
 	}
-	return style.Render(strings.Join(content, "\n"))
 }
 
 // dimColor mutes a hex color mostly via saturation, only lightly darkening, so
@@ -966,14 +1090,14 @@ func dimColor(hex string) string {
 }
 
 // renderColumns joins the columns side by side, top-aligned, with header (when
-// non-empty) stacked above column 0.
+// non-empty) stacked above column 0. Boxes in each column already share an
+// exact bordered width, so joining directly avoids full-screen grapheme scans.
 func (m Model) renderColumns(cols []column, header string, render func(box panelBox) string) string {
-	gapCol := strings.Repeat(" ", colGap)
-	parts := make([]string, 0, len(cols)*2-1)
+	if len(cols) == 0 {
+		return header
+	}
+	colStrings := make([]string, len(cols))
 	for ci, col := range cols {
-		if ci > 0 {
-			parts = append(parts, gapCol)
-		}
 		boxes := make([]string, 0, len(col.boxes)+1)
 		if ci == 0 && header != "" {
 			boxes = append(boxes, header)
@@ -981,9 +1105,50 @@ func (m Model) renderColumns(cols []column, header string, render func(box panel
 		for _, b := range col.boxes {
 			boxes = append(boxes, render(b))
 		}
-		parts = append(parts, lipgloss.JoinVertical(lipgloss.Left, boxes...))
+		colStrings[ci] = strings.Join(boxes, "\n")
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, parts...)
+	if len(colStrings) == 1 {
+		return colStrings[0]
+	}
+
+	colLines := make([][]string, len(colStrings))
+	colPad := make([]string, len(colStrings))
+	maxH := 0
+	for ci, s := range colStrings {
+		lns := strings.Split(s, "\n")
+		colLines[ci] = lns
+		if len(lns) > maxH {
+			maxH = len(lns)
+		}
+		if len(lns) > 0 {
+			colPad[ci] = strings.Repeat(" ", lipgloss.Width(lns[0]))
+		}
+	}
+
+	gapCol := strings.Repeat(" ", colGap)
+	var b strings.Builder
+	for r := range maxH {
+		if r > 0 {
+			b.WriteByte('\n')
+		}
+		for ci, lns := range colLines {
+			if ci > 0 {
+				b.WriteString(gapCol)
+			}
+			if r < len(lns) {
+				b.WriteString(lns[r])
+			} else {
+				b.WriteString(colPad[ci])
+			}
+		}
+	}
+	return b.String()
+}
+
+// loopSGR looks up the precomputed ANSI foreground escape for position t.
+func loopSGR(t float64) string {
+	t -= math.Floor(t)
+	return gradLUT[int(t*gradLUTLen)%gradLUTLen]
 }
 
 // gradientBox wraps content (exactly innerH lines, each innerW wide) in a
@@ -991,32 +1156,43 @@ func (m Model) renderColumns(cols []column, header string, render func(box panel
 // (in palette loops) rotates it; advance it over time to animate.
 func gradientBox(content []string, innerW, innerH int, phase float64) string {
 	w, h := innerW+2, innerH+2
-	perim := 2*w + 2*(h-2)
-
-	cell := func(rowt, col int, r rune) string {
-		t := float64(perimIndex(rowt, col, w, h))/float64(perim) - phase
-		c := loopColor(t)
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(c.Hex())).Render(string(r))
-	}
+	perim := float64(2*w + 2*(h-2))
 
 	var b strings.Builder
-	b.WriteString(cell(0, 0, '╭'))
-	for col := 1; col < w-1; col++ {
-		b.WriteString(cell(0, col, '─'))
+	b.Grow(innerH*(innerW+48) + w*16)
+
+	writeHoriz := func(row int, left, mid, right rune) {
+		prev := ""
+		for col := range w {
+			sgr := loopSGR(float64(perimIndex(row, col, w, h))/perim - phase)
+			if sgr != prev {
+				b.WriteString(sgr)
+				prev = sgr
+			}
+			switch col {
+			case 0:
+				b.WriteRune(left)
+			case w - 1:
+				b.WriteRune(right)
+			default:
+				b.WriteRune(mid)
+			}
+		}
+		b.WriteString("\x1b[m")
 	}
-	b.WriteString(cell(0, w-1, '╮') + "\n")
+
+	writeHoriz(0, '╭', '─', '╮')
+	b.WriteByte('\n')
 
 	for r := range innerH {
-		b.WriteString(cell(r+1, 0, '│'))
+		b.WriteString(loopSGR(float64(perimIndex(r+1, 0, w, h))/perim - phase))
+		b.WriteString("│\x1b[m")
 		b.WriteString(content[r])
-		b.WriteString(cell(r+1, w-1, '│') + "\n")
+		b.WriteString(loopSGR(float64(perimIndex(r+1, w-1, w, h))/perim - phase))
+		b.WriteString("│\x1b[m\n")
 	}
 
-	b.WriteString(cell(h-1, 0, '╰'))
-	for col := 1; col < w-1; col++ {
-		b.WriteString(cell(h-1, col, '─'))
-	}
-	b.WriteString(cell(h-1, w-1, '╯'))
+	writeHoriz(h-1, '╰', '─', '╯')
 	return b.String()
 }
 
@@ -1049,24 +1225,23 @@ func loopColor(t float64) colorful.Color {
 func (m Model) renderPanelRow(r row, isCursor bool, nameW, curW, newW, sizeW int) string {
 	cursor := "  "
 	if isCursor {
-		cursor = cursorStyle.Render("▶ ")
+		cursor = renderedCursor
 	}
 	check := "[ ]"
 	if m.selected[r.update.ID()] {
-		check = okStyle.Render("[x]")
+		check = renderedCheck
 	}
 	name := padRight(truncate(r.update.Name, nameW), nameW)
 	cur := padRight(truncate(displayVersion(r.update.CurrentVersion), curW), curW)
 	// Pad nv too, or shorter versions shift the size column and badge left.
 	nv := padRight(truncate(displayVersion(r.update.NewVersion), newW), newW)
 
-	line := fmt.Sprintf("%s%s %s  %s%s%s",
-		cursor, check, name, dimStyle.Render(cur), dimStyle.Render(" → "), nv)
+	line := cursor + check + " " + name + "  " + dimStyle.Render(cur) + renderedArrow + nv
 	if sizeW > 0 {
 		line += "  " + dimStyle.Render(padLeft(truncate(formatBytes(r.update.SizeBytes), sizeW), sizeW))
 	}
 	if r.update.Pinned {
-		line += " " + pinStyle.Render("(pin)")
+		line += " " + renderedPin
 	}
 	return line
 }
@@ -1077,17 +1252,17 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 	const overhead = 2 + 3 + 1 + 2 + 3 // cursor, check, space, gap, " → "
 	pinSlack := 0
 	for _, r := range rs {
-		if w := lipgloss.Width(r.update.Name); w > nameW {
+		if w := plainWidth(r.update.Name); w > nameW {
 			nameW = w
 		}
-		if w := lipgloss.Width(displayVersion(r.update.CurrentVersion)); w > curW {
+		if w := plainWidth(displayVersion(r.update.CurrentVersion)); w > curW {
 			curW = w
 		}
-		if w := lipgloss.Width(displayVersion(r.update.NewVersion)); w > newW {
+		if w := plainWidth(displayVersion(r.update.NewVersion)); w > newW {
 			newW = w
 		}
 		if r.update.SizeBytes > 0 {
-			if w := lipgloss.Width(formatBytes(r.update.SizeBytes)); w > sizeW {
+			if w := plainWidth(formatBytes(r.update.SizeBytes)); w > sizeW {
 				sizeW = w
 			}
 		}
@@ -1392,7 +1567,9 @@ func (m Model) viewApplying() string {
 		return dimStyle.Render("Nothing to apply.") + "\n\n" + helpRow(m.width, []key.Binding{m.keys.QuitDone})
 	}
 
-	grid := m.renderColumns(m.applyLayout(), m.headerBox(), func(box panelBox) string {
+	cols := m.applyLayout()
+	header := m.headerBoxFor(firstColW(cols, m.width))
+	grid := m.renderColumns(cols, header, func(box panelBox) string {
 		if box.src == logSrc {
 			return m.renderGlobalLogPanel(box.w, box.h)
 		}
@@ -1538,7 +1715,7 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	// sized the panel to fit it).
 	if st != nil && st.failed && st.errText != "" {
 		barW := applyBarWidth(contentW)
-		nameW, newW := m.applyColWidthsFor(src)
+		nameW, newW := m.applyColWidthsForWidth(src, totalW)
 		for i := 0; i < total && len(body) < contentH; i++ {
 			body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, newW, barW, contentW), contentW))
 		}
@@ -1558,7 +1735,7 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 		for i := range lines {
 			lines[i] = indent(lines[i])
 		}
-		return solidBoxColor(lines, colErr)
+		return solidBoxColor(lines, innerW, colErr)
 	}
 
 	// Reserve the last line for the progress bar, plus a spacer above it.
@@ -1574,7 +1751,7 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 
 	// The package list, scrolled so the active item stays in view.
 	barW := applyBarWidth(contentW)
-	nameW, newW := m.applyColWidthsFor(src)
+	nameW, newW := m.applyColWidthsForWidth(src, totalW)
 	offset := 0
 	if total > listH {
 		offset = clampInt(activeRow(pkgs, st)-listH/2, 0, total-listH)
@@ -1629,11 +1806,11 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 
 	switch {
 	case st != nil && st.failed:
-		return solidBoxColor(lines, colErr)
+		return solidBoxColor(lines, innerW, colErr)
 	case st != nil && st.finished:
-		return solidBoxColor(lines, colOk)
+		return solidBoxColor(lines, innerW, colOk)
 	case m.state == stateDone:
-		return solidBoxColor(lines, colHelp)
+		return solidBoxColor(lines, innerW, colHelp)
 	default:
 		return gradientBox(lines, innerW, innerH, float64(m.tick)*0.03)
 	}
@@ -1675,7 +1852,7 @@ func (m Model) renderGlobalLogPanel(totalW, totalH int) string {
 	for i := range lines {
 		lines[i] = indent(lines[i])
 	}
-	return solidBoxColor(lines, colHelp)
+	return solidBoxColor(lines, innerW, colHelp)
 }
 
 // renderApplyRow draws one package line in an apply panel. The active row
@@ -1852,17 +2029,17 @@ func applyBarWidth(contentW int) int {
 	return 0
 }
 
-// applyColWidthsFor sizes src's apply-panel columns. Full-width panels size
-// across every backend's packages so columns line up down the stack; a tiled
-// panel sizes from its own.
-func (m Model) applyColWidthsFor(src string) (nameW, newW int) {
-	contentW := m.panelContentWFor(src)
+// applyColWidthsForWidth sizes src's apply-panel columns for a precomputed
+// panel width. Full-width panels size across every backend's packages so
+// columns line up down the stack; a tiled panel sizes from its own.
+func (m Model) applyColWidthsForWidth(src string, totalW int) (nameW, newW int) {
+	contentW := max(max(totalW-2, 8)-panelGutter, 4)
 	colW := contentW
 	if barW := applyBarWidth(contentW); barW > 0 {
 		colW = contentW - barW - 2
 	}
 	var pkgs []core.Update
-	if m.panelWidth(src) < m.width {
+	if totalW < m.width {
 		pkgs = m.applying[src]
 	} else {
 		for _, s := range m.appliedSources() {
@@ -1877,10 +2054,10 @@ func (m Model) applyColWidthsFor(src string) (nameW, newW int) {
 func applyColumns(pkgs []core.Update, innerW int) (nameW, newW int) {
 	const overhead = 1 + 1 + 2 // icon, space, gap
 	for _, u := range pkgs {
-		if w := lipgloss.Width(u.Name); w > nameW {
+		if w := plainWidth(u.Name); w > nameW {
 			nameW = w
 		}
-		if w := lipgloss.Width(displayVersion(u.NewVersion)); w > newW {
+		if w := plainWidth(displayVersion(u.NewVersion)); w > newW {
 			newW = w
 		}
 	}
@@ -1935,9 +2112,20 @@ func formatDuration(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }
 
+// plainWidth returns the display width of s, fast-pathing printable ASCII
+// (nearly all package names, versions, and sizes) to avoid grapheme scanning.
+func plainWidth(s string) int {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return lipgloss.Width(s)
+		}
+	}
+	return len(s)
+}
+
 // padLeft right-aligns s to a display width of w.
 func padLeft(s string, w int) string {
-	if d := w - lipgloss.Width(s); d > 0 {
+	if d := w - plainWidth(s); d > 0 {
 		return strings.Repeat(" ", d) + s
 	}
 	return s
@@ -1970,22 +2158,38 @@ func rowProgressBar(f float64, w int, status pkgStat) string {
 	if w < 6 {
 		return coloredBar(f, w, fill)
 	}
-	return dimStyle.Render("[") + coloredBar(f, w-2, fill) + dimStyle.Render("]")
+	return renderedLBrack + coloredBar(f, w-2, fill) + renderedRBrack
 }
 
-// coloredBar renders a [████░░░░] bar of width w with a dim empty track.
+func barFillStyle(fill string) lipgloss.Style {
+	switch fill {
+	case colAccent:
+		return barAccentStyle
+	case colOk:
+		return okStyle
+	case colErr:
+		return errStyle
+	case colDim:
+		return dimStyle
+	default:
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(fill))
+	}
+}
+
+// coloredBar renders a ████░░░░ bar of width w with a dim empty track.
 func coloredBar(f float64, w int, fill string) string {
 	if w < 4 {
 		return strings.Repeat(" ", max(w, 0))
 	}
-	bar := progress.New(
-		progress.WithoutPercentage(),
-		progress.WithFillCharacters('█', '░'),
-		progress.WithWidth(w),
-	)
-	bar.FullColor = lipgloss.Color(fill)
-	bar.EmptyColor = lipgloss.Color(colDim)
-	return bar.ViewAs(clamp01(f))
+	filled := int(math.Round(clamp01(f) * float64(w)))
+	var b strings.Builder
+	if filled > 0 {
+		b.WriteString(barFillStyle(fill).Render(strings.Repeat("█", filled)))
+	}
+	if empty := w - filled; empty > 0 {
+		b.WriteString(dimStyle.Render(strings.Repeat("░", empty)))
+	}
+	return b.String()
 }
 
 // rowFraction derives an apply row's bar fill from its status. Backends with
@@ -2058,11 +2262,8 @@ func stripCR(s string) string {
 }
 
 // solidBoxColor wraps content lines in a rounded border of the given color.
-func solidBoxColor(content []string, color string) string {
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(color)).
-		Render(strings.Join(content, "\n"))
+func solidBoxColor(content []string, innerW int, color string) string {
+	return drawBox(content, innerW, lipgloss.RoundedBorder(), color)
 }
 
 func displayVersion(v string) string {
@@ -2075,7 +2276,7 @@ func displayVersion(v string) string {
 // padRight pads s to a display width of w, so styled or wide-rune strings
 // still align.
 func padRight(s string, w int) string {
-	if d := w - lipgloss.Width(s); d > 0 {
+	if d := w - plainWidth(s); d > 0 {
 		return s + strings.Repeat(" ", d)
 	}
 	return s

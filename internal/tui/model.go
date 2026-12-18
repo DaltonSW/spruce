@@ -166,9 +166,10 @@ type Model struct {
 	// brewAskReturn is the state stateBrewAsk falls back to on cancel.
 	brewAskReturn state
 
-	// One table per backend owns that panel's cursor + scroll. Pointers, so
-	// all value-copies of Model share table state.
-	tables map[string]*table.Model
+	// One table per backend owns that panel's cursor, paired with its scroll
+	// offset. Maps/pointers so value-copies of Model share state.
+	tables       map[string]*table.Model
+	tableOffsets map[string]int
 
 	// Reviewing / ConfirmInstall
 	// plans holds the resolved Plan per backend for the current confirm screen,
@@ -247,6 +248,7 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
 		selected:         map[string]bool{},
 		progress:         map[string]*srcState{},
 		tables:           map[string]*table.Model{},
+		tableOffsets:     map[string]int{},
 		planCache:        map[string]core.Plan{},
 		autoYes:          opts.AutoYes,
 		autoApplyPending: opts.AutoYes,
@@ -551,6 +553,7 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	m.globalLog = nil
 	m.logScroll = 0
 	m.tables = map[string]*table.Model{}
+	m.tableOffsets = map[string]int{}
 	m.syncAllPanels()
 
 	m.state = stateSelecting
@@ -609,6 +612,7 @@ func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 
 	// Fresh tables so cursors can't dangle past the now-shorter row slices.
 	m.tables = map[string]*table.Model{}
+	m.tableOffsets = map[string]int{}
 	m.focus = 0
 	m.syncAllPanels()
 
