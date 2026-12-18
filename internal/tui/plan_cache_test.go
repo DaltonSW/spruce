@@ -104,3 +104,19 @@ func TestRestartChecksClearsPlanCache(t *testing.T) {
 		t.Errorf("restartChecks should clear planCache, got %+v", m.planCache)
 	}
 }
+
+// A transient Plan() error fallback must not be memoized in planCache.
+func TestOnPlansResolvedSkipsFailedPlanCache(t *testing.T) {
+	m := gridModel(map[string]int{"brew": 1})
+	u := core.Update{Name: "acl", Source: "brew", Kind: "formula"}
+
+	tm, _ := m.onPlansResolved(plansResolvedMsg{
+		plans:    map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{u}, Notes: []string{"could not preview: boom"}}},
+		planErrs: map[string]bool{"brew": true},
+	})
+	m = tm.(Model)
+
+	if len(m.planCache) != 0 {
+		t.Errorf("failed plan should not be cached: %+v", m.planCache)
+	}
+}

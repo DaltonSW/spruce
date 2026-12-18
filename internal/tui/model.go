@@ -361,9 +361,9 @@ func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	m.applying = map[string][]core.Update{}
 	for name, p := range m.plans {
 		m.applying[name] = p.Selected
-		// Cache single-package plans so re-opening that install-one modal skips
-		// the brew dry-run.
-		if len(p.Selected) == 1 {
+		// Cache successful single-package plans so re-opening that install-one
+		// modal skips the brew dry-run, without caching transient Plan errors.
+		if len(p.Selected) == 1 && !msg.planErrs[name] {
 			m.planCache[p.Selected[0].ID()] = p
 		}
 	}

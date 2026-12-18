@@ -86,7 +86,16 @@ func helpGroups(width int, groups []helpGroup) string {
 			b.WriteString("\n")
 		}
 		label := helpGroupStyle.Render(padRight(g.label, labelW))
-		b.WriteString(label + "  " + helpRow(width-labelW-2, g.bindings))
+		if width > 0 {
+			rem := width - labelW - 2
+			if rem <= 0 {
+				b.WriteString(ansi.Truncate(label, width, "…"))
+				continue
+			}
+			b.WriteString(label + "  " + helpRow(rem, g.bindings))
+		} else {
+			b.WriteString(label + "  " + helpRow(0, g.bindings))
+		}
 	}
 	return b.String()
 }
@@ -331,6 +340,10 @@ func (m Model) viewDiscovering() string {
 
 func (m Model) viewSelecting() string {
 	if len(m.panelSources()) == 0 {
+		if len(m.allNames) > 0 {
+			return dimStyle.Render("All detected package managers are ignored.") + "\n\n" +
+				helpRow(m.width, []key.Binding{m.keys.Manage, m.keys.Quit})
+		}
 		return dimStyle.Render("No supported package managers found.") + "\n\n" +
 			helpRow(m.width, []key.Binding{m.keys.Quit})
 	}
@@ -1403,7 +1416,7 @@ func (m Model) manageBackendsModal() string {
 	for i, name := range m.allNames {
 		cursor := "  "
 		if i == m.manageCursor {
-			cursor = "▶ "
+			cursor = renderedCursor
 		}
 		mark := "[ ] "
 		status := ""
@@ -1436,7 +1449,7 @@ func (m Model) installModal() string {
 			padRight(m.sourceLabel(t.source), 12),
 			u.Name)
 		body = append(body, line)
-		ver := fmt.Sprintf("%s → %s", u.CurrentVersion, u.NewVersion)
+		ver := fmt.Sprintf("%s → %s", displayVersion(u.CurrentVersion), displayVersion(u.NewVersion))
 		if u.SizeBytes > 0 {
 			ver += dimStyle.Render(sep + formatBytes(u.SizeBytes) + " to download")
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -261,5 +262,22 @@ func TestAutoYesIsOneShotAfterInitialChecks(t *testing.T) {
 	m = tm.(Model)
 	if m.state != stateManageBackends || cmd != nil {
 		t.Fatalf("later un-ignore check should not auto-apply: state=%v cmd=%v", m.state, cmd != nil)
+	}
+}
+
+// When every detected backend is ignored, viewSelecting should distinguish that
+// from "no supported package managers found" and surface the manage-backends key.
+func TestAllBackendsIgnoredShowsManageHint(t *testing.T) {
+	m := New(context.TODO(), func() {}, Options{
+		Demo:   true,
+		Config: config.Config{IgnoredBackends: map[string]bool{"brew": true}},
+	})
+	m.width, m.height = 100, 30
+	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}}})
+	m = tm.(Model)
+
+	body := stripANSI(m.viewSelecting())
+	if !strings.Contains(body, "ignored") || !strings.Contains(body, "manage backends") {
+		t.Fatalf("expected ignored message with manage hint, got:\n%s", body)
 	}
 }

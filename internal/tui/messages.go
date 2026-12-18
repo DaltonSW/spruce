@@ -47,8 +47,9 @@ type applyEventMsg struct{ ev core.ProgressEvent }
 type applyDoneMsg struct{}
 type cancelTimeoutMsg struct{}
 type plansResolvedMsg struct {
-	seq   int
-	plans map[string]core.Plan
+	seq      int
+	plans    map[string]core.Plan
+	planErrs map[string]bool // backends whose Plan() returned an error (skip planCache)
 }
 type tickMsg struct{}
 
@@ -184,6 +185,7 @@ func saveConfigCmd(cfg config.Config) tea.Cmd {
 func resolvePlansCmd(ctx context.Context, seq int, sel map[string][]core.Update, byName map[string]core.Backend) tea.Cmd {
 	return func() tea.Msg {
 		plans := map[string]core.Plan{}
+		planErrs := map[string]bool{}
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		for name, ups := range sel {
@@ -195,18 +197,22 @@ func resolvePlansCmd(ctx context.Context, seq int, sel map[string][]core.Update,
 			go func(name string, b core.Backend, ups []core.Update) {
 				defer wg.Done()
 				p, err := b.Plan(ctx, ups)
-				if err != nil {
+				failed := err != nil
+				if failed {
 					// Keep the selection so Apply can still proceed.
 					p = core.Plan{Backend: name, Selected: ups,
 						Notes: []string{"could not preview: " + err.Error()}}
 				}
 				mu.Lock()
 				plans[name] = p
+				if failed {
+					planErrs[name] = true
+				}
 				mu.Unlock()
 			}(name, b, ups)
 		}
 		wg.Wait()
-		return plansResolvedMsg{seq: seq, plans: plans}
+		return plansResolvedMsg{seq: seq, plans: plans, planErrs: planErrs}
 	}
 }
 
