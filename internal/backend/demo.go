@@ -4,27 +4,88 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"go.dalton.dog/spruce/internal/core"
 )
 
 // DemoBackends returns fake backends for --demo that cover every panel state:
-// a big scrolling list, small lists, an up-to-date backend, and an apply that
-// fails partway.
+// a big scrolling staged list (with progressive check streaming), small lists
+// for every supported manager, an up-to-date backend, plan notes, live log
+// output, and an apply that fails partway.
 func DemoBackends() []core.Backend {
 	// A package downloads in 4 ticks of applyStep and installs in ~2 more. The
-	// smaller managers go slower so they don't all finish long before system.
+	// smaller managers are paced so everything finishes smoothly within ~16s.
 	return []core.Backend{
-		demoBackend{name: "system", icon: "", color: "#a3be8c", count: 42, checkDelay: 3800 * time.Millisecond, applyStep: 90 * time.Millisecond, staged: true},
-		demoBackend{name: "brew", icon: "", color: "#f6b552", count: 6, checkDelay: 1200 * time.Millisecond, applyStep: 520 * time.Millisecond},
-		demoBackend{name: "flatpak", icon: "", color: "#4a90d9", count: 3, checkDelay: 2300 * time.Millisecond, applyStep: 640 * time.Millisecond, failApply: true},
+		demoBackend{name: "system", icon: "", color: "#a3be8c", count: 42, checkDelay: 3600 * time.Millisecond, applyStep: 90 * time.Millisecond, staged: true},
+		demoBackend{name: "brew", icon: "", color: "#f6b552", count: 6, checkDelay: 1200 * time.Millisecond, applyStep: 420 * time.Millisecond},
+		demoBackend{name: "flatpak", icon: "", color: "#4a90d9", count: 3, checkDelay: 2200 * time.Millisecond, applyStep: 560 * time.Millisecond, failApply: true},
 		demoBackend{name: "snap", icon: "", color: "#e95420", count: 0, checkDelay: 800 * time.Millisecond, applyStep: 500 * time.Millisecond},
-		demoBackend{name: "go", icon: "", color: "#00add8", count: 4, checkDelay: 1600 * time.Millisecond, applyStep: 700 * time.Millisecond},
-		demoBackend{name: "npm", icon: "", color: "#cb3837", count: 5, checkDelay: 2000 * time.Millisecond, applyStep: 600 * time.Millisecond},
-		demoBackend{name: "pipx", icon: "", color: "#ffd43b", count: 3, checkDelay: 1400 * time.Millisecond, applyStep: 550 * time.Millisecond},
-		demoBackend{name: "uv", icon: "", color: "#de5fe9", count: 2, checkDelay: 1000 * time.Millisecond, applyStep: 480 * time.Millisecond},
+		demoBackend{name: "go", icon: "", color: "#00add8", count: 4, checkDelay: 1600 * time.Millisecond, applyStep: 540 * time.Millisecond},
+		demoBackend{name: "npm", icon: "", color: "#cb3837", count: 5, checkDelay: 1900 * time.Millisecond, applyStep: 460 * time.Millisecond},
+		demoBackend{name: "pipx", icon: "", color: "#ffd43b", count: 3, checkDelay: 1400 * time.Millisecond, applyStep: 520 * time.Millisecond},
+		demoBackend{name: "uv", icon: "", color: "#de5fe9", count: 2, checkDelay: 1000 * time.Millisecond, applyStep: 620 * time.Millisecond},
 	}
+}
+
+type demoPkg struct {
+	name string
+	cur  string
+	next string
+	size int64
+}
+
+var demoCatalog = map[string][]demoPkg{
+	"brew": {
+		{name: "ripgrep", cur: "14.1.0", next: "14.1.1"},
+		{name: "fastfetch", cur: "2.72.0", next: "2.73.0"},
+		{name: "neovim", cur: "0.10.3", next: "0.10.4"},
+		{name: "gh", cur: "2.66.1", next: "2.67.0"},
+		{name: "bat", cur: "0.24.0", next: "0.25.0"},
+		{name: "fzf", cur: "0.59.0", next: "0.60.2"},
+	},
+	"flatpak": {
+		{name: "org.mozilla.firefox", cur: "135.0", next: "136.0", size: 96_000_000},
+		{name: "com.bitwarden.desktop", cur: "2025.2.0", next: "2025.2.1", size: 112_000_000},
+		{name: "org.freedesktop.Platform", cur: "24.08", next: "24.08.14", size: 48_000_000},
+	},
+	"go": {
+		{name: "gopls", cur: "v0.17.1", next: "v0.18.1"},
+		{name: "golangci-lint", cur: "v1.63.4", next: "v1.64.5"},
+		{name: "staticcheck", cur: "v0.5.1", next: "v0.6.0"},
+		{name: "vhs", cur: "v0.8.0", next: "v0.9.0"},
+	},
+	"npm": {
+		{name: "typescript", cur: "5.7.3", next: "5.8.2"},
+		{name: "eslint", cur: "9.20.0", next: "9.21.0"},
+		{name: "prettier", cur: "3.5.1", next: "3.5.3"},
+		{name: "pnpm", cur: "10.4.1", next: "10.5.2"},
+		{name: "tsx", cur: "4.19.2", next: "4.19.3"},
+	},
+	"pipx": {
+		{name: "black", cur: "24.10.0", next: "25.1.0"},
+		{name: "httpie", cur: "3.2.3", next: "3.2.4"},
+		{name: "pre-commit", cur: "4.0.1", next: "4.1.0"},
+	},
+	"uv": {
+		{name: "ruff", cur: "0.9.6", next: "0.9.9"},
+		{name: "mypy", cur: "1.14.1", next: "1.15.0"},
+	},
+}
+
+var demoSystemNames = []string{
+	"kernel", "kernel-core", "kernel-modules", "mesa-dri-drivers",
+	"mesa-vulkan-drivers", "systemd", "systemd-libs", "glibc",
+	"openssl-libs", "curl", "libcurl", "git-core",
+	"openssh-clients", "pipewire", "wireplumber", "wayland-protocols",
+	"gtk4", "glib2", "gnutls", "sqlite-libs",
+	"python3-libs", "llvm-libs", "clang-libs", "podman",
+	"crun", "containers-common", "NetworkManager", "bluez",
+	"dbus-broker", "polkit", "flatpak-libs", "ostree-libs",
+	"rpm-libs", "dnf5", "libdnf5", "vim-enhanced",
+	"bash", "coreutils", "util-linux", "tzdata",
+	"ca-certificates", "amd-gpu-firmware",
 }
 
 type demoBackend struct {
@@ -43,15 +104,31 @@ func (d demoBackend) Icon() string  { return d.icon }
 func (d demoBackend) Color() string { return d.color }
 func (demoBackend) Available() bool { return true }
 
-func (d demoBackend) Check(ctx context.Context) ([]core.Update, error) {
-	if !sleep(ctx, d.checkDelay) {
-		return nil, ctx.Err()
+func (d demoBackend) buildUpdates() []core.Update {
+	if cat, ok := demoCatalog[d.name]; ok && d.count <= len(cat) {
+		ups := make([]core.Update, 0, d.count)
+		for i := range d.count {
+			p := cat[i]
+			ups = append(ups, core.Update{
+				Name:           p.name,
+				CurrentVersion: p.cur,
+				NewVersion:     p.next,
+				Source:         d.name,
+				Kind:           "package",
+				SizeBytes:      p.size,
+			})
+		}
+		return ups
 	}
 	ups := make([]core.Update, 0, d.count)
 	for i := range d.count {
+		name := fmt.Sprintf("%s-package-%02d", d.name, i)
+		if d.name == "system" && i < len(demoSystemNames) {
+			name = demoSystemNames[i]
+		}
 		pinned := d.name == "system" && i%13 == 0
 		ups = append(ups, core.Update{
-			Name:           fmt.Sprintf("%s-package-%02d", d.name, i),
+			Name:           name,
 			CurrentVersion: fmt.Sprintf("1.%d.0", i%9),
 			NewVersion:     fmt.Sprintf("1.%d.1", i%9),
 			Source:         d.name,
@@ -61,11 +138,65 @@ func (d demoBackend) Check(ctx context.Context) ([]core.Update, error) {
 			SizeBytes: int64(40_000+i*97_000) * int64(1+i%7),
 		})
 	}
+	return ups
+}
+
+func (d demoBackend) Check(ctx context.Context) ([]core.Update, error) {
+	return d.CheckProgressive(ctx, nil)
+}
+
+// CheckProgressive implements core.ProgressiveChecker for staged demo backends
+// (mirroring PackageKit streaming GetUpdates, then Resolve, then GetDetails).
+func (d demoBackend) CheckProgressive(ctx context.Context, emit func([]core.Update)) ([]core.Update, error) {
+	ups := d.buildUpdates()
+	if !d.staged || emit == nil || len(ups) == 0 {
+		if !sleep(ctx, d.checkDelay) {
+			return nil, ctx.Err()
+		}
+		return ups, nil
+	}
+
+	step := d.checkDelay / 3
+	if !sleep(ctx, step) {
+		return nil, ctx.Err()
+	}
+	// Stage 1: names + new versions (CurrentVersion and SizeBytes not yet resolved).
+	stage1 := slices.Clone(ups)
+	for i := range stage1 {
+		stage1[i].CurrentVersion = ""
+		stage1[i].SizeBytes = 0
+	}
+	emit(stage1)
+
+	if !sleep(ctx, step) {
+		return nil, ctx.Err()
+	}
+	// Stage 2: installed versions resolved.
+	stage2 := slices.Clone(ups)
+	for i := range stage2 {
+		stage2[i].SizeBytes = 0
+	}
+	emit(stage2)
+
+	if !sleep(ctx, d.checkDelay-2*step) {
+		return nil, ctx.Err()
+	}
 	return ups, nil
 }
 
 func (d demoBackend) Plan(_ context.Context, selected []core.Update) (core.Plan, error) {
-	return core.Plan{Backend: d.name, Selected: selected}, nil
+	plan := core.Plan{
+		Backend:   d.name,
+		Selected:  selected,
+		NeedsRoot: d.name == "system" || d.name == "snap",
+	}
+	if d.name == "brew" && len(selected) > 0 {
+		plan.Notes = []string{
+			"brew will also upgrade 1 dependent package:",
+			"libgit2 1.8.4 -> 1.9.0 (2.4MB)",
+		}
+	}
+	return plan, nil
 }
 
 func (d demoBackend) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEvent, error) {
@@ -104,7 +235,12 @@ func (d demoBackend) Apply(ctx context.Context, plan core.Plan) (<-chan core.Pro
 			if !emit(core.ProgressEvent{Kind: core.EventPhase, Item: u.Name, Phase: "Installing"}) {
 				return
 			}
-			sleep(ctx, jitter(2*d.applyStep))
+			if !emit(core.ProgressEvent{Kind: core.EventLog, Item: u.Name, Text: demoLogLine(d.name, u)}) {
+				return
+			}
+			if !sleep(ctx, jitter(2*d.applyStep)) {
+				return
+			}
 
 			// Fail one item midway (a single-package install succeeds). Like
 			// real backends, keep applying the rest rather than aborting.
@@ -114,7 +250,7 @@ func (d demoBackend) Apply(ctx context.Context, plan core.Plan) (<-chan core.Pro
 				}
 				continue
 			}
-			if !emit(core.ProgressEvent{Kind: core.EventItemDone, OK: true}) {
+			if !emit(core.ProgressEvent{Kind: core.EventItemDone, Item: u.Name, OK: true}) {
 				return
 			}
 		}
@@ -122,6 +258,25 @@ func (d demoBackend) Apply(ctx context.Context, plan core.Plan) (<-chan core.Pro
 	}()
 
 	return events, nil
+}
+
+func demoLogLine(source string, u core.Update) string {
+	switch source {
+	case "brew":
+		return fmt.Sprintf("==> Pouring %s--%s.bottle.tar.gz", u.Name, u.NewVersion)
+	case "flatpak":
+		return fmt.Sprintf("Updating %s (%s)", u.Name, u.NewVersion)
+	case "go":
+		return fmt.Sprintf("go install %s@%s", u.Name, u.NewVersion)
+	case "npm":
+		return fmt.Sprintf("changed 1 package (%s@%s)", u.Name, u.NewVersion)
+	case "pipx":
+		return fmt.Sprintf("upgraded package %s from %s to %s", u.Name, u.CurrentVersion, u.NewVersion)
+	case "uv":
+		return fmt.Sprintf("Updated %s %s -> %s", u.Name, u.CurrentVersion, u.NewVersion)
+	default:
+		return fmt.Sprintf("upgrading %s (%s)", u.Name, u.NewVersion)
+	}
 }
 
 // applyStaged mimics a PackageKit transaction: fetch everything, a silent

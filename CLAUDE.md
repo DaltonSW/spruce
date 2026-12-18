@@ -2,16 +2,14 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Check @GO_STYLE.md for Go style and project structure
-
 ## What this is
 
 `spruce` is a TUI front-end over the package-upgrade workflows already present on
 the system. It **never reimplements a package manager** — each backend drives the
-real tool (PackageKit/D-Bus, `brew`, `flatpak`, snapd REST) and streams structured
-progress back to the UI. Built with Go + the Charm **v2** stack
-(`charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`), with fang/cobra for the
-command tree.
+real tool (PackageKit/D-Bus, `brew`, `flatpak`, snapd REST, `go`, `npm`, `pipx`,
+`uv`) and streams structured progress back to the UI. Built with Go + the Charm
+**v2** stack (`charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`), with
+fang/cobra for the command tree.
 
 ## Commands
 
@@ -38,27 +36,28 @@ The whole design hinges on one boundary: **the TUI depends only on
 never on any specific package manager.** Every per-tool difference stays isolated
 inside a backend implementation.
 
-- `internal/core` — the contract. `Backend` interface and the three data types
-  that flow across it: `Update` (one normalized upgradable item), `Plan` (what
-  Apply would do, fuel for the review screen), and `ProgressEvent` (the single
-  currency `Apply` streams back). Read this first.
-- `internal/backend` — one file per manager (`packagekit.go`, `brew.go`,
-  `flatpak.go`, `snap.go`, `goinstall.go`, `npm.go`) plus `registry.go`. New
-  backends are registered in `all()` in `registry.go` **and nowhere else**.
-  `Available()` filters to what exists on the machine; `CheckAll()` runs every
-  backend's `Check` concurrently.
-- `internal/ptyrun` — PTY streaming helper for CLI-wrapped backends (brew,
-  flatpak, go, npm) so their progress output can be parsed into `ProgressEvent`s.
-- `internal/tui` — Bubble Tea v2 model/view. State machine:
+- `internal/core` — the contract. `Backend` (plus optional `ProgressiveChecker`)
+  and the three data types that flow across it: `Update` (one normalized
+  upgradable item), `Plan` (what Apply would do, fuel for the review screen),
+  and `ProgressEvent` (the single currency `Apply` streams back). Read this
+  first.
+- `internal/backend` — one file per manager (`packagekit.go` +
+  `packagekit_apply.go`, `brew.go`, `flatpak.go`, `snap.go`, `goinstall.go`,
+  `npm.go`, `pipx.go`, `uv.go`) plus `registry.go` and shared helpers in
+  `util.go`. New backends are registered in `all()` in `registry.go` **and
+  nowhere else**. `Available()` filters to what exists on the machine.
+- `internal/ptyrun` — PTY streaming helper for CLI-wrapped backends (`brew`,
+  `flatpak`, `go`, `npm`, `pipx`, `uv`) so their progress output can be parsed
+  into `ProgressEvent`s with non-TTY stdin and process-group cancellation.
+- `internal/tui` — Bubble Tea v2 model/view split by responsibility (`model.go`,
+  `messages.go`, `keys.go`, `theme.go`, `view.go`, `layout.go`, `modals.go`,
+  `view_applying.go`, `format.go`). State machine:
   `Discovering → Selecting → Reviewing → Applying → Done` (`state` enum in
-  `model.go`). Each backend renders as its own always-visible panel, stacked
-  vertically at full terminal width, with the cursor spilling continuously
-  between panels — so a 200-package system list can't bury smaller backends.
-  `panelLayout` (`view.go`) sizes each panel to its content; when the panels'
-  natural heights overflow the screen the tallest (the system list) shrinks and
-  scrolls first, leaving the small backends whole.
-- `internal/config` — persisted user preferences (currently just brew
-  ask-mode consent), loaded once at startup.
+  `model.go`). Each backend renders as its own always-visible panel; wide
+  terminals flow panels into multiple columns (`columnLayout` in `layout.go`)
+  and tile the activity log panel alongside them during `Applying`/`Done`.
+- `internal/config` — persisted user preferences (brew ask-mode consent and
+  ignored backends), loaded once at startup and saved atomically.
 - `internal/version` — checks GitHub for a newer release; surfaced in the TUI
   header as a one-line notice, never blocking.
 - `cmd` — fang/cobra command tree; root launches the TUI. `Version` is
@@ -87,9 +86,11 @@ mutates. Backends needing root satisfy it via polkit/snapd, never raw sudo.
   dry runs in `packagekit.go` skip `UpdatePackages` entirely rather than relying on
   SIMULATE. Do not "simplify" dry-run to just pass a simulate flag. (See the
   `pkFlagNone` comment in `packagekit.go`.)
-- PackageKit runs one transaction and never emits a per-package `EventItemDone`; the
-  TUI infers completion via `srcState.markSeen` (a later active package implies the
-  previous one finished). Keep this in mind when touching apply-progress logic.
+- PackageKit runs one transaction (download stage then install stage) and
+  doesn't natively emit a per-package completion signal; `pkApply` in
+  `packagekit_apply.go` translates install-stage transitions into
+  `EventItemDone`, and the TUI falls back to `srcState.markSeen` for unstaged
+  backends. Keep both in mind when touching apply-progress logic.
 - Charm imports are the **v2** module paths (`charm.land/...`), not the older
   `github.com/charmbracelet/bubbletea` paths.
 
