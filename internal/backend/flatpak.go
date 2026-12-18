@@ -223,37 +223,9 @@ func (f Flatpak) runUpdate(ctx context.Context, events chan<- core.ProgressEvent
 	argv = append(argv, u.Name)
 
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "flatpak", Item: u.Name, Phase: "Updating"}
-
-	chunks, done := ptyrun.Stream(ctx, argv, ptyrun.Options{Env: envBase()})
-
-	var carry string
-	emit := func(line string) {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			return
-		}
-		events <- core.ProgressEvent{Kind: core.EventLog, Source: "flatpak", Item: u.Name, Text: line}
+	streamItem(ctx, events, "flatpak", u.Name, argv, ptyrun.Options{Env: envBase()}, nil, func(line string) {
 		if strings.HasPrefix(line, "Updating") || strings.HasPrefix(line, "Installing") {
 			events <- core.ProgressEvent{Kind: core.EventPhase, Source: "flatpak", Item: u.Name, Phase: "Updating"}
 		}
-	}
-
-	for ch := range chunks {
-		carry += ch.Data
-		for {
-			i := strings.IndexByte(carry, '\n')
-			if i < 0 {
-				break
-			}
-			emit(carry[:i])
-			carry = carry[i+1:]
-		}
-	}
-	emit(carry)
-
-	if err := <-done; err != nil {
-		events <- core.ProgressEvent{Kind: core.EventError, Source: "flatpak", Item: u.Name, Text: err.Error()}
-		return
-	}
-	events <- core.ProgressEvent{Kind: core.EventItemDone, Source: "flatpak", Item: u.Name, OK: true}
+	})
 }

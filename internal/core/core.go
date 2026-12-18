@@ -27,11 +27,10 @@ func (u Update) ID() string { return u.Source + "/" + u.Name }
 
 // Plan is what Apply would do — fuel for the review/confirm screen.
 type Plan struct {
-	Backend       string
-	Selected      []Update
-	DownloadBytes int64
-	NeedsRoot     bool // satisfied via polkit/snapd, not raw sudo
-	DryRun        bool
+	Backend   string
+	Selected  []Update
+	NeedsRoot bool // satisfied via polkit/snapd, not raw sudo
+	DryRun    bool
 	// Notes are shown before committing: extra deps, removals, warnings.
 	Notes []string
 	// AutoConfirmPrompts lets a backend suppress its own confirmation prompts

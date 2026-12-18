@@ -58,7 +58,7 @@ func snapGet(ctx context.Context, path string, out *snapResp) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
@@ -155,7 +155,7 @@ func (s Snap) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 			var resp *http.Response
 			resp, err = snapHTTPClient.Do(req)
 			if err == nil {
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				err = json.NewDecoder(resp.Body).Decode(&r)
 			}
 		}

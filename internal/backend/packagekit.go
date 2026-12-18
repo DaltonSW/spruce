@@ -40,7 +40,7 @@ func (PackageKit) Available() bool {
 	if err != nil {
 		return false
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	bus := conn.BusObject()
 	// The daemon is D-Bus activated on demand, so it usually isn't running yet.
@@ -86,10 +86,12 @@ func runTransaction(
 	); err != nil {
 		return err
 	}
-	defer conn.RemoveMatchSignal(
-		dbus.WithMatchObjectPath(tpath),
-		dbus.WithMatchInterface(pkTxIface),
-	)
+	defer func() {
+		_ = conn.RemoveMatchSignal(
+			dbus.WithMatchObjectPath(tpath),
+			dbus.WithMatchInterface(pkTxIface),
+		)
+	}()
 
 	// The Status property carries the live phase, the only signal during
 	// dnf5's long silent depsolve. Best-effort: labels are cosmetic, so a
@@ -98,10 +100,12 @@ func runTransaction(
 		dbus.WithMatchObjectPath(tpath),
 		dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
 	); err == nil {
-		defer conn.RemoveMatchSignal(
-			dbus.WithMatchObjectPath(tpath),
-			dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
-		)
+		defer func() {
+			_ = conn.RemoveMatchSignal(
+				dbus.WithMatchObjectPath(tpath),
+				dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
+			)
+		}()
 	}
 
 	sigs := make(chan *dbus.Signal, 128)
@@ -157,7 +161,7 @@ func (PackageKit) CheckProgressive(ctx context.Context, emit func([]core.Update)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	tpath, err := createTransaction(ctx, conn)
 	if err != nil {
@@ -343,7 +347,7 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 			events <- core.ProgressEvent{Kind: core.EventDone, Source: "system"}
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 
 		tpath, err := createTransaction(ctx, conn)
 		if err != nil {

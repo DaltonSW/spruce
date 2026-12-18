@@ -26,11 +26,7 @@ const (
 	gradientMiddle    = "#fd6f9c"
 	gradientSecondary = "#b387fa"
 
-	background   = "#121113"
-	colorSuccess = ""
-	colorError   = ""
-	colorWarning = ""
-	colorPinned  = ""
+	background = "#121113"
 )
 
 // gradPalette is the loading border's cyclic color loop. A dim base dominates

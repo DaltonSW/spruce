@@ -179,10 +179,3 @@ func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-c
 
 	return chunks, done
 }
-
-// Answer writes a response (e.g. "y\n") to a child blocked on a prompt via the
-// PTY master.
-func Answer(w *os.File, text string) error {
-	_, err := w.WriteString(text)
-	return err
-}

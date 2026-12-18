@@ -129,33 +129,5 @@ func (Uv) runUpgrade(ctx context.Context, events chan<- core.ProgressEvent, up c
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "uv", Item: up.Name, Phase: "Upgrading"}
 
 	argv := []string{"uv", "tool", "upgrade", up.Name, "--color=never", "--no-progress"}
-	chunks, done := ptyrun.Stream(ctx, argv, ptyrun.Options{Env: uvEnv()})
-
-	var carry string
-	emit := func(line string) {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			return
-		}
-		events <- core.ProgressEvent{Kind: core.EventLog, Source: "uv", Item: up.Name, Text: line}
-	}
-
-	for ch := range chunks {
-		carry += ch.Data
-		for {
-			i := strings.IndexByte(carry, '\n')
-			if i < 0 {
-				break
-			}
-			emit(carry[:i])
-			carry = carry[i+1:]
-		}
-	}
-	emit(carry)
-
-	if err := <-done; err != nil {
-		events <- core.ProgressEvent{Kind: core.EventError, Source: "uv", Item: up.Name, Text: err.Error()}
-		return
-	}
-	events <- core.ProgressEvent{Kind: core.EventItemDone, Source: "uv", Item: up.Name, OK: true}
+	streamItem(ctx, events, "uv", up.Name, argv, ptyrun.Options{Env: uvEnv()}, nil, nil)
 }
