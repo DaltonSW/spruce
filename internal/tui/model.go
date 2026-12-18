@@ -960,14 +960,27 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 	return saveConfigCmd(m.cfg)
 }
 
-// onChecked folds one backend's Check result in as it arrives.
+// onChecked folds one backend's Check result (or progressive snapshot) in as it
+// arrives, preserving any checkboxes the user already toggled during
+// progressive enrichment.
 func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	r := msg.result
 	name := r.Backend.Name()
 	if msg.gen != m.checkGen[name] || m.cfg.IsIgnored(name) {
 		return *m, waitForCheck(msg.ch)
 	}
-	delete(m.checking, name)
+	if !msg.partial {
+		delete(m.checking, name)
+	}
+	priorSel := map[string]bool{}
+	for _, row := range m.rows {
+		if row.source == name {
+			id := row.update.ID()
+			if v, ok := m.selected[id]; ok {
+				priorSel[id] = v
+			}
+		}
+	}
 	m.dropSourceRows(name)
 	if r.Err != nil {
 		m.errs[name] = r.Err.Error()
@@ -975,8 +988,13 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 		delete(m.errs, name)
 		for _, u := range r.Updates {
 			m.rows = append(m.rows, row{source: name, update: u})
-			// Default: everything selectable is selected; pinned stays off.
-			m.selected[u.ID()] = !u.Pinned
+			id := u.ID()
+			if prev, ok := priorSel[id]; ok {
+				m.selected[id] = prev
+			} else {
+				// Default: everything selectable is selected; pinned stays off.
+				m.selected[id] = !u.Pinned
+			}
 		}
 	}
 	m.syncAllPanels()

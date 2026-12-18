@@ -839,7 +839,7 @@ func (m Model) panelContentLinesWith(ps []string, bySource map[string][]row) []i
 	for i, s := range ps {
 		_, errored := m.errs[s]
 		switch {
-		case m.checking[s] || errored:
+		case errored || (m.checking[s] && len(bySource[s]) == 0):
 			out[i] = 1
 		default:
 			out[i] = max(len(bySource[s]), 1)
@@ -980,10 +980,15 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 	checking := m.checking[src]
 	errText, errored := m.errs[src]
 
-	// While checking, a spinner stands in for the count.
+	// While checking, show a spinner (alongside the count once progressive rows
+	// have started streaming in).
 	right := fmt.Sprintf(" %d/%d", sel, len(rs))
 	if checking {
-		right = " " + m.spinner.View()
+		if len(rs) > 0 {
+			right = fmt.Sprintf(" %d/%d %s", sel, len(rs), m.spinner.View())
+		} else {
+			right = " " + m.spinner.View()
+		}
 	}
 
 	lines := make([]string, 0, innerH)
@@ -991,7 +996,7 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 
 	contentH := max(innerH-1, 1)
 	switch {
-	case checking:
+	case checking && len(rs) == 0:
 		fillCentered(&lines, contentH, contentW, dimStyle.Render(m.spinner.View()+" checking for updates…"))
 	case errored:
 		fillCentered(&lines, contentH, contentW, errStyle.Render(truncate("✗ "+errText, max(contentW-2, 1))))

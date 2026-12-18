@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/ptyrun"
@@ -51,9 +54,61 @@ type brewOutdated struct {
 	} `json:"casks"`
 }
 
+// brewUpdateTTL skips redundant `brew update` git/API refreshes when Homebrew
+// metadata was already refreshed recently.
+const brewUpdateTTL = 5 * time.Minute
+
+func brewUpdateStampPaths() []string {
+	var paths []string
+	if cache := os.Getenv("HOMEBREW_CACHE"); cache != "" {
+		paths = append(paths, filepath.Join(cache, "api", "formula.jws.json"))
+	}
+	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
+		paths = append(paths,
+			filepath.Join(dir, "Homebrew", "api", "formula.jws.json"),
+			filepath.Join(dir, "spruce", "brew-update.stamp"),
+		)
+	}
+	return paths
+}
+
+func brewRecentlyUpdated(now time.Time, paths []string) bool {
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if age := now.Sub(info.ModTime()); age >= 0 && age < brewUpdateTTL {
+			return true
+		}
+	}
+	return false
+}
+
+func brewMarkUpdated() {
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		return
+	}
+	p := filepath.Join(dir, "spruce", "brew-update.stamp")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(p, nil, 0o644)
+}
+
 func (Brew) Check(ctx context.Context) ([]core.Update, error) {
-	// Refresh metadata first; a failure here shouldn't abort the check.
-	_ = exec.CommandContext(ctx, "brew", "update", "--quiet").Run()
+	// Refresh metadata unless already fresh; a failure shouldn't abort Check.
+	if !brewRecentlyUpdated(time.Now(), brewUpdateStampPaths()) {
+		upd := exec.CommandContext(ctx, "brew", "update", "--quiet")
+		upd.Env = brewEnv()
+		if upd.Run() == nil {
+			brewMarkUpdated()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	cmd := exec.CommandContext(ctx, "brew", "outdated", "--json=v2", "--greedy-auto-updates")
 	cmd.Env = brewEnv()

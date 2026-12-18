@@ -25,18 +25,21 @@ func tickCmd() tea.Cmd {
 type checkResult = backend.CheckResult
 
 // checkItem pairs a backend's Check outcome with the per-backend generation
-// active when the check started, so stale results are ignored.
+// active when the check started, so stale results are ignored. partial is true
+// for intermediate snapshots from a core.ProgressiveChecker.
 type checkItem struct {
-	result checkResult
-	gen    int
+	result  checkResult
+	gen     int
+	partial bool
 }
 
 type availableMsg struct{ backends []core.Backend }
 type checkStreamMsg struct{ ch <-chan checkItem }
 type checkedMsg struct {
-	ch     <-chan checkItem
-	result checkResult
-	gen    int
+	ch      <-chan checkItem
+	result  checkResult
+	gen     int
+	partial bool
 }
 type checkDoneMsg struct{}
 type applyReadyMsg struct{ ch <-chan core.ProgressEvent }
@@ -87,13 +90,31 @@ func startCheckCmd(ctx context.Context, backends []core.Backend, gens map[string
 		targets[i] = target{b: b, gen: gens[b.Name()]}
 	}
 	return func() tea.Msg {
-		ch := make(chan checkItem, len(targets))
+		ch := make(chan checkItem, max(len(targets)*4, 4))
 		var wg sync.WaitGroup
 		for _, t := range targets {
 			wg.Add(1)
 			go func(t target) {
 				defer wg.Done()
-				ups, err := t.b.Check(ctx)
+				var (
+					ups []core.Update
+					err error
+				)
+				if pc, ok := t.b.(core.ProgressiveChecker); ok {
+					ups, err = pc.CheckProgressive(ctx, func(partial []core.Update) {
+						item := checkItem{
+							result:  checkResult{Backend: t.b, Updates: partial},
+							gen:     t.gen,
+							partial: true,
+						}
+						select {
+						case ch <- item:
+						case <-ctx.Done():
+						}
+					})
+				} else {
+					ups, err = t.b.Check(ctx)
+				}
 				ch <- checkItem{
 					result: checkResult{Backend: t.b, Updates: ups, Err: err},
 					gen:    t.gen,
@@ -115,7 +136,7 @@ func waitForCheck(ch <-chan checkItem) tea.Cmd {
 		if !ok {
 			return checkDoneMsg{}
 		}
-		return checkedMsg{ch: ch, result: item.result, gen: item.gen}
+		return checkedMsg{ch: ch, result: item.result, gen: item.gen, partial: item.partial}
 	}
 }
 

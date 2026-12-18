@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -117,9 +118,75 @@ func (Pipx) Check(ctx context.Context) ([]core.Update, error) {
 // pypiHTTPClient caps latency so one slow/unreachable package can't stall Check.
 var pypiHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
+const (
+	pypiCacheTTL     = 30 * time.Second
+	pypiMaxBodyBytes = 16 << 20
+)
+
+type pypiCacheEntry struct {
+	version string
+	fetched time.Time
+}
+
+type pypiCall struct {
+	done    chan struct{}
+	version string
+}
+
+var (
+	pypiMu       sync.Mutex
+	pypiCache    = map[string]pypiCacheEntry{}
+	pypiInflight = map[string]*pypiCall{}
+)
+
+// pypiCanonicalName normalizes a Python package name per PEP 503 so pipx and
+// uv share cache and in-flight entries regardless of casing or separators.
+func pypiCanonicalName(name string) string {
+	name = strings.ToLower(name)
+	name = strings.ReplaceAll(name, "_", "-")
+	name = strings.ReplaceAll(name, ".", "-")
+	return name
+}
+
 // pypiLatestVersion resolves a package's newest release via PyPI's JSON API,
-// or "" on any failure.
+// deduplicating concurrent lookups across pipx and uv and caching results
+// briefly. Returns "" on any failure.
 func pypiLatestVersion(ctx context.Context, name string) string {
+	key := pypiCanonicalName(name)
+	now := time.Now()
+
+	pypiMu.Lock()
+	if ent, ok := pypiCache[key]; ok && now.Sub(ent.fetched) < pypiCacheTTL {
+		pypiMu.Unlock()
+		return ent.version
+	}
+	if call, ok := pypiInflight[key]; ok {
+		pypiMu.Unlock()
+		select {
+		case <-call.done:
+			return call.version
+		case <-ctx.Done():
+			return ""
+		}
+	}
+	call := &pypiCall{done: make(chan struct{})}
+	pypiInflight[key] = call
+	pypiMu.Unlock()
+
+	ver := fetchPyPILatestVersion(ctx, name)
+
+	pypiMu.Lock()
+	call.version = ver
+	if ver != "" {
+		pypiCache[key] = pypiCacheEntry{version: ver, fetched: time.Now()}
+	}
+	delete(pypiInflight, key)
+	close(call.done)
+	pypiMu.Unlock()
+	return ver
+}
+
+func fetchPyPILatestVersion(ctx context.Context, name string) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"https://pypi.org/pypi/"+url.PathEscape(name)+"/json", nil)
 	if err != nil {
@@ -139,7 +206,7 @@ func pypiLatestVersion(ctx context.Context, name string) string {
 			Version string `json:"version"`
 		} `json:"info"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, pypiMaxBodyBytes)).Decode(&body); err != nil {
 		return ""
 	}
 	return body.Info.Version

@@ -1,8 +1,11 @@
 package backend
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // Real `brew upgrade --dry-run acl` output: the formula we asked for plus the
@@ -56,5 +59,30 @@ func TestParseBrewUpgradesEmpty(t *testing.T) {
 		if got := parseBrewUpgrades(in); len(got) != 0 {
 			t.Errorf("parseBrewUpgrades(%q) = %q, want none", in, got)
 		}
+	}
+}
+
+func TestBrewRecentlyUpdated(t *testing.T) {
+	dir := t.TempDir()
+	fresh := filepath.Join(dir, "fresh")
+	stale := filepath.Join(dir, "stale")
+	missing := filepath.Join(dir, "missing")
+
+	if err := os.WriteFile(fresh, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(stale, now.Add(-brewUpdateTTL-time.Minute), now.Add(-brewUpdateTTL-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if brewRecentlyUpdated(now, []string{missing, stale}) {
+		t.Error("expected stale/missing stamps to require an update")
+	}
+	if !brewRecentlyUpdated(now, []string{missing, stale, fresh}) {
+		t.Error("expected fresh stamp to skip redundant brew update")
 	}
 }

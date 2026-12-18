@@ -1,58 +1,73 @@
 package backend
 
-import "testing"
+import (
+	"reflect"
+	"runtime/debug"
+	"testing"
+)
 
-// Real `go version -m ~/go/bin/gopls` output: the leading version line, then the
-// build-info block. We care about the path and mod lines.
-const goVersionMSample = `/home/user/go/bin/gopls: go1.25.5
-	path	golang.org/x/tools/gopls
-	mod	golang.org/x/tools/gopls	v0.14.2	h1:abc=
-	dep	golang.org/x/mod	v0.33.0	h1:def=
-	build	-buildmode=exe
-`
-
-func TestParseGoVersionM(t *testing.T) {
-	b, ok := parseGoVersionM("gopls", goVersionMSample)
+func TestParseBuildInfo(t *testing.T) {
+	bi := &debug.BuildInfo{
+		Path: "golang.org/x/tools/gopls",
+		Main: debug.Module{Path: "golang.org/x/tools/gopls", Version: "v0.14.2"},
+	}
+	b, ok := parseBuildInfo("gopls", bi)
 	if !ok {
-		t.Fatal("parseGoVersionM: ok = false, want true")
+		t.Fatal("parseBuildInfo: ok = false, want true")
 	}
 	if b.name != "gopls" || b.pkg != "golang.org/x/tools/gopls" ||
 		b.module != "golang.org/x/tools/gopls" || b.version != "v0.14.2" {
-		t.Errorf("parseGoVersionM = %+v, want name=gopls pkg=mod=golang.org/x/tools/gopls version=v0.14.2", b)
+		t.Errorf("parseBuildInfo = %+v, want name=gopls pkg=mod=golang.org/x/tools/gopls version=v0.14.2", b)
 	}
 }
 
 // The package path can differ from the module path (a /cmd/... subpackage).
-func TestParseGoVersionMSubpackage(t *testing.T) {
-	const out = `/home/user/go/bin/callgraph: go1.25.5
-	path	golang.org/x/tools/cmd/callgraph
-	mod	golang.org/x/tools	v0.42.0	h1:abc=
-`
-	b, ok := parseGoVersionM("callgraph", out)
+func TestParseBuildInfoSubpackage(t *testing.T) {
+	bi := &debug.BuildInfo{
+		Path: "golang.org/x/tools/cmd/callgraph",
+		Main: debug.Module{Path: "golang.org/x/tools", Version: "v0.42.0"},
+	}
+	b, ok := parseBuildInfo("callgraph", bi)
 	if !ok {
-		t.Fatal("parseGoVersionM: ok = false, want true")
+		t.Fatal("parseBuildInfo: ok = false, want true")
 	}
 	if b.module != "golang.org/x/tools" || b.pkg != "golang.org/x/tools/cmd/callgraph" {
-		t.Errorf("parseGoVersionM = %+v, want module=golang.org/x/tools pkg=.../cmd/callgraph", b)
+		t.Errorf("parseBuildInfo = %+v, want module=golang.org/x/tools pkg=.../cmd/callgraph", b)
 	}
 }
 
-// Binaries built from local source, and anything that isn't a Go binary, have no
+// Binaries built from local source, and nil/missing module info, have no
 // upstream version and must be skipped.
-func TestParseGoVersionMSkips(t *testing.T) {
-	cases := map[string]string{
-		"devel":   "/home/user/go/bin/x: go1.25.5\n\tpath\texample.com/x\n\tmod\texample.com/x\t(devel)\t\n",
-		"no mod":  "/home/user/go/bin/x: go1.25.5\n\tpath\texample.com/x\n",
-		"not go":  "some random file contents\n",
-		"no path": "/home/user/go/bin/x: go1.25.5\n\tmod\texample.com/x\tv1.0.0\th1:z=\n",
+func TestParseBuildInfoSkips(t *testing.T) {
+	cases := map[string]*debug.BuildInfo{
+		"nil":    nil,
+		"devel":  {Path: "example.com/x", Main: debug.Module{Path: "example.com/x", Version: "(devel)"}},
+		"no mod": {Path: "example.com/x"},
+		"no ver": {Path: "example.com/x", Main: debug.Module{Path: "example.com/x"}},
 	}
-	for name, out := range cases {
-		if _, ok := parseGoVersionM("x", out); name != "no path" && ok {
-			t.Errorf("%s: parseGoVersionM ok = true, want false", name)
+	for name, bi := range cases {
+		if _, ok := parseBuildInfo("x", bi); ok {
+			t.Errorf("%s: parseBuildInfo ok = true, want false", name)
 		}
 	}
-	// "no path" is still valid — pkg falls back to the module path.
-	if b, ok := parseGoVersionM("x", cases["no path"]); !ok || b.pkg != "example.com/x" {
+	// Missing Path still works — pkg falls back to the module path.
+	bi := &debug.BuildInfo{Main: debug.Module{Path: "example.com/x", Version: "v1.0.0"}}
+	if b, ok := parseBuildInfo("x", bi); !ok || b.pkg != "example.com/x" {
 		t.Errorf("no path: got %+v ok=%v, want pkg falls back to module", b, ok)
+	}
+}
+
+func TestParseGoLatestList(t *testing.T) {
+	const out = "golang.org/x/tools/gopls\tv0.16.0\t\n" +
+		"example.com/private/mod\t\tmodule example.com/private/mod: not found\n" +
+		"github.com/junegunn/fzf\tv0.54.0\t\n"
+
+	got := parseGoLatestList(out)
+	want := map[string]string{
+		"golang.org/x/tools/gopls": "v0.16.0",
+		"github.com/junegunn/fzf":  "v0.54.0",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseGoLatestList:\n got %+v\nwant %+v", got, want)
 	}
 }

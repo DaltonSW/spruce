@@ -109,3 +109,12 @@ type Backend interface {
 	// hits an interactive prompt emits EventPrompt rather than blocking.
 	Apply(ctx context.Context, plan Plan) (<-chan ProgressEvent, error)
 }
+
+// ProgressiveChecker is an optional extension to Backend for managers whose
+// Check obtains an initial update list before slower metadata enrichment
+// (e.g. PackageKit's GetUpdates followed by Resolve and GetDetails). Calling
+// emit with intermediate snapshots lets the UI populate rows right away while
+// enrichment finishes; the final return value is authoritative.
+type ProgressiveChecker interface {
+	CheckProgressive(ctx context.Context, emit func([]Update)) ([]Update, error)
+}

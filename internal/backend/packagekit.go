@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,7 +145,14 @@ func runTransaction(
 	}
 }
 
-func (PackageKit) Check(ctx context.Context) ([]core.Update, error) {
+func (p PackageKit) Check(ctx context.Context) ([]core.Update, error) {
+	return p.CheckProgressive(ctx, nil)
+}
+
+// CheckProgressive implements core.ProgressiveChecker so the UI can display
+// updates as soon as GetUpdates finishes while Resolve (installed versions)
+// and GetDetails (download sizes) run in follow-up transactions.
+func (PackageKit) CheckProgressive(ctx context.Context, emit func([]core.Update)) ([]core.Update, error) {
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
 		return nil, err
@@ -176,30 +184,41 @@ func (PackageKit) Check(ctx context.Context) ([]core.Update, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(ups) == 0 {
+		return nil, nil
+	}
+	if emit != nil {
+		emit(slices.Clone(ups))
+	}
 
 	// GetUpdates only reports the candidate version; resolve installed versions
-	// in a second transaction. Best-effort: on failure CurrentVersion stays
-	// empty.
-	if len(ups) > 0 {
-		names := make([]string, len(ups))
-		for i, u := range ups {
-			names[i] = u.Name
+	// in a second transaction (deduplicating multilib names). Best-effort: on
+	// failure CurrentVersion stays empty.
+	seenNames := make(map[string]bool, len(ups))
+	names := make([]string, 0, len(ups))
+	for _, u := range ups {
+		if !seenNames[u.Name] {
+			seenNames[u.Name] = true
+			names = append(names, u.Name)
 		}
-		if installed := resolveInstalled(ctx, conn, names); installed != nil {
-			for i := range ups {
-				ups[i].CurrentVersion = installed[pkgKey(ups[i].Ref)]
-			}
+	}
+	if installed := resolveInstalled(ctx, conn, names); installed != nil {
+		for i := range ups {
+			ups[i].CurrentVersion = installed[pkgKey(ups[i].Ref)]
 		}
+		if emit != nil {
+			emit(slices.Clone(ups))
+		}
+	}
 
-		// Best-effort: on error sizes stay unknown (0).
-		ids := make([]string, len(ups))
-		for i, u := range ups {
-			ids[i] = u.Ref
-		}
-		if sizes := resolveSizes(ctx, conn, ids); sizes != nil {
-			for i := range ups {
-				ups[i].SizeBytes = sizes[ups[i].Ref]
-			}
+	// Best-effort: on error sizes stay unknown (0).
+	ids := make([]string, len(ups))
+	for i, u := range ups {
+		ids[i] = u.Ref
+	}
+	if sizes := resolveSizes(ctx, conn, ids); sizes != nil {
+		for i := range ups {
+			ups[i].SizeBytes = sizes[ups[i].Ref]
 		}
 	}
 	return ups, nil
