@@ -91,7 +91,7 @@ Two notes on the language-manager backends:
 main.go                     entrypoint
 cmd/           single fang/cobra command: root → TUI; -y applies immediately
 internal/
-  core/        the only thing the TUI depends on: Update, Plan, ProgressEvent, Backend, ProgressiveChecker
+  core/        the only thing the TUI depends on: Update, Plan, ProgressEvent, Backend, ProgressiveChecker, Refresher
   backend/     one file per manager + registry (runtime discovery)
   ptyrun/      PTY streaming helper for CLI-wrapped backends (brew, flatpak, go, npm, pipx, uv)
   tui/         Bubble Tea v2 model/view/layout/modals: Discovering → Selecting → Reviewing → Applying → Done
@@ -100,8 +100,7 @@ internal/
 ```
 
 Command handling uses [`charmbracelet/fang`](https://github.com/charmbracelet/fang)
-over cobra, which supplies the styled help/error/version output and shell
-completions for free.
+over cobra, which supplies the styled help/error/version output for free.
 
 The flow: check all backends → select in the TUI → resolve a `Plan` → review/confirm
 (the single gate before anything mutates) → run each backend non-interactively,
@@ -111,6 +110,6 @@ Built with Go + the Charm **v2** stack (`charm.land/bubbletea/v2`, `charm.land/l
 
 ## Status
 
-Read-only `Check` paths are verified live for system (PackageKit/D-Bus), brew,
-and flatpak. The `Apply` paths are implemented but should be exercised against a
-real upgrade (they mutate the system / trigger polkit) before relying on them.
+All backends implement read-only `Check`/`Plan` and live `Apply`. Pass
+`--dry-run` to preview what would run without mutating your system, or `--demo`
+to explore the UI with fake backends.
