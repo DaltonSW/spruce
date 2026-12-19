@@ -52,7 +52,7 @@ const (
 	// EventStatus is a transaction-wide phase label (no item), carried in
 	// Phase. Distinct from EventPhase so it never disturbs per-package state.
 	EventStatus
-	EventOverall // whole-transaction progress (Fraction, Remaining), deps included
+	EventOverall // whole-transaction progress (Fraction 0–1, or <0 for indeterminate; Remaining)
 )
 
 // Stage says which half of a batched transaction an item event belongs to, for
@@ -116,4 +116,11 @@ type Backend interface {
 // enrichment finishes; the final return value is authoritative.
 type ProgressiveChecker interface {
 	CheckProgressive(ctx context.Context, emit func([]Update)) ([]Update, error)
+}
+
+// Refresher is an optional extension to Backend for managers that cache
+// repository metadata locally (e.g. PackageKit, Homebrew). Called before
+// Check on an explicit user rescan so stale caches are forced fresh.
+type Refresher interface {
+	Refresh(ctx context.Context) error
 }

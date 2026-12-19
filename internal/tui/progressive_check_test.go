@@ -95,3 +95,49 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 		t.Fatal("expected checkDoneMsg after final result")
 	}
 }
+
+type refreshFakeBackend struct {
+	fakeBackend
+	refreshed *int
+	order     *[]string
+}
+
+func (r refreshFakeBackend) Refresh(_ context.Context) error {
+	*r.refreshed++
+	*r.order = append(*r.order, "refresh")
+	return nil
+}
+
+func (r refreshFakeBackend) Check(_ context.Context) ([]core.Update, error) {
+	*r.order = append(*r.order, "check")
+	return nil, nil
+}
+
+// Explicit rescan must invoke core.Refresher before Check; initial check must not.
+func TestRescanCallsRefresher(t *testing.T) {
+	refreshed := 0
+	var order []string
+	b := refreshFakeBackend{
+		fakeBackend: fakeBackend{name: "system"},
+		refreshed:   &refreshed,
+		order:       &order,
+	}
+
+	stream := startCheckCmd(context.Background(), []core.Backend{b}, map[string]int{"system": 1})().(checkStreamMsg)
+	for range stream.ch {
+	}
+	if refreshed != 0 {
+		t.Fatalf("initial startCheckCmd called Refresh %d times, want 0", refreshed)
+	}
+
+	order = nil
+	stream = startRescanCmd(context.Background(), []core.Backend{b}, map[string]int{"system": 2})().(checkStreamMsg)
+	for range stream.ch {
+	}
+	if refreshed != 1 {
+		t.Fatalf("startRescanCmd called Refresh %d times, want 1", refreshed)
+	}
+	if len(order) != 2 || order[0] != "refresh" || order[1] != "check" {
+		t.Errorf("call order = %v, want [refresh check]", order)
+	}
+}

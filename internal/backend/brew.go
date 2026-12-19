@@ -97,6 +97,18 @@ func brewMarkUpdated() {
 	_ = os.WriteFile(p, nil, 0o644)
 }
 
+// Refresh implements core.Refresher, forcing `brew update` on explicit rescan
+// regardless of brewUpdateTTL and stamping the cache so Check doesn't repeat it.
+func (Brew) Refresh(ctx context.Context) error {
+	upd := exec.CommandContext(ctx, "brew", "update", "--quiet")
+	upd.Env = brewEnv()
+	if err := upd.Run(); err != nil {
+		return err
+	}
+	brewMarkUpdated()
+	return nil
+}
+
 func (Brew) Check(ctx context.Context) ([]core.Update, error) {
 	// Refresh metadata unless already fresh; a failure shouldn't abort Check.
 	if !brewRecentlyUpdated(time.Now(), brewUpdateStampPaths()) {

@@ -123,12 +123,14 @@ func clamp01(f float64) float64 {
 	return f
 }
 
-// stripCR drops carriage returns so PTY progress lines don't smear the panel.
+// stripCR drops carriage returns and collapses embedded newlines so PTY
+// progress lines or multi-line messages don't smear single-line rows.
 func stripCR(s string) string {
 	if i := strings.LastIndexByte(s, '\r'); i >= 0 {
 		s = s[i+1:]
 	}
-	return strings.TrimRight(s, "\r\n")
+	s = strings.TrimRight(s, "\r\n")
+	return strings.ReplaceAll(s, "\n", " ")
 }
 
 func displayVersion(v string) string {

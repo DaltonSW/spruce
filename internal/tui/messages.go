@@ -82,6 +82,16 @@ func checkVersionCmd(ctx context.Context, current string) tea.Cmd {
 // startCheckCmd runs Check on every backend concurrently, streaming each
 // result as it finishes along with the backend's check generation snapshot.
 func startCheckCmd(ctx context.Context, backends []core.Backend, gens map[string]int) tea.Cmd {
+	return startCheckCmdWith(ctx, backends, gens, false)
+}
+
+// startRescanCmd is startCheckCmd for an explicit user rescan (ctrl+r): any
+// backend implementing core.Refresher forces its metadata cache fresh first.
+func startRescanCmd(ctx context.Context, backends []core.Backend, gens map[string]int) tea.Cmd {
+	return startCheckCmdWith(ctx, backends, gens, true)
+}
+
+func startCheckCmdWith(ctx context.Context, backends []core.Backend, gens map[string]int, forceRefresh bool) tea.Cmd {
 	type target struct {
 		b   core.Backend
 		gen int
@@ -97,6 +107,20 @@ func startCheckCmd(ctx context.Context, backends []core.Backend, gens map[string
 			wg.Add(1)
 			go func(t target) {
 				defer wg.Done()
+				if forceRefresh {
+					if r, ok := t.b.(core.Refresher); ok {
+						// Best-effort: a refresh failure shouldn't hide Check output,
+						// unless the user cancelled.
+						_ = r.Refresh(ctx)
+						if err := ctx.Err(); err != nil {
+							ch <- checkItem{
+								result: checkResult{Backend: t.b, Err: err},
+								gen:    t.gen,
+							}
+							return
+						}
+					}
+				}
 				var (
 					ups []core.Update
 					err error

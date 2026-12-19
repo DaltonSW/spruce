@@ -1,12 +1,16 @@
 package backend
 
 import (
+	"context"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 
 	"go.dalton.dog/spruce/internal/core"
 )
+
+const pkStatusRunHook = 36
 
 // PkInfoEnum values carried in a Package signal's first field during a transaction.
 const (
@@ -33,6 +37,13 @@ type pkApply struct {
 	installing string // package currently in the install stage
 	stage      core.Stage
 	remaining  time.Duration
+	lastStatus uint64
+
+	// Optional hook process watcher, active only during PK_STATUS_ENUM_RUN_HOOK.
+	hookCtx    context.Context
+	pkPID      int
+	hookCancel context.CancelFunc
+	hookWG     sync.WaitGroup
 }
 
 func newPkApply(selected []core.Update, emit func(core.ProgressEvent)) *pkApply {
@@ -41,6 +52,35 @@ func newPkApply(selected []core.Update, emit func(core.ProgressEvent)) *pkApply 
 		a.selected[u.Name] = true
 	}
 	return a
+}
+
+// enableHookWatcher attaches packagekitd's PID so entering RUN_HOOK starts a
+// /proc watcher for active post-install scripts. Call stopHooks() when done.
+func (a *pkApply) enableHookWatcher(ctx context.Context, pkPID int) {
+	a.hookCtx = ctx
+	a.pkPID = pkPID
+}
+
+func (a *pkApply) startHooks() {
+	if a.hookCancel != nil || a.pkPID <= 0 || a.hookCtx == nil {
+		return
+	}
+	hctx, cancel := context.WithCancel(a.hookCtx)
+	a.hookCancel = cancel
+	a.hookWG.Add(1)
+	go func() {
+		defer a.hookWG.Done()
+		watchPackageKitHooks(hctx, a.pkPID, a.emit)
+	}()
+}
+
+// stopHooks stops any running hook watcher and waits for its goroutine to exit.
+func (a *pkApply) stopHooks() {
+	if a.hookCancel != nil {
+		a.hookCancel()
+		a.hookCancel = nil
+	}
+	a.hookWG.Wait()
 }
 
 func (a *pkApply) send(ev core.ProgressEvent) {
@@ -126,9 +166,36 @@ func (a *pkApply) props(props map[string]dbus.Variant) {
 				a.stage = core.StageInstall
 				a.send(core.ProgressEvent{Kind: core.EventPhase, Stage: core.StageInstall})
 			}
+			if s == pkStatusRunHook {
+				// Package unpacking/cleanup is over; finish any trailing row,
+				// mark progress indeterminate, and start watching hook children.
+				if a.installing != "" {
+					a.finish(a.installing)
+					a.installing = ""
+				}
+				a.stage = core.StageInstall
+				a.remaining = 0
+				a.send(core.ProgressEvent{Kind: core.EventPhase, Stage: core.StageInstall})
+				a.send(core.ProgressEvent{Kind: core.EventOverall, Fraction: -1})
+				if a.lastStatus != pkStatusRunHook {
+					a.send(core.ProgressEvent{Kind: core.EventLog,
+						Text: "running post-install hooks (initramfs, SELinux, system triggers — this may take several minutes)"})
+				}
+			} else if a.lastStatus == pkStatusRunHook {
+				a.stopHooks()
+			}
 			if label := pkStatusLabel(s); label != "" {
 				a.send(core.ProgressEvent{Kind: core.EventStatus, Phase: label})
+				if s != a.lastStatus && s != pkStatusRunHook && pkStatusShouldLog(s) {
+					a.send(core.ProgressEvent{Kind: core.EventLog, Text: label})
+				}
 			}
+			if s == pkStatusRunHook {
+				// Start after emitting the baseline "running hooks…" status so
+				// an immediate hook match isn't overwritten by the generic label.
+				a.startHooks()
+			}
+			a.lastStatus = s
 		}
 	}
 	if v, has := props["RemainingTime"]; has {
@@ -137,11 +204,28 @@ func (a *pkApply) props(props map[string]dbus.Variant) {
 		}
 	}
 	if v, has := props["Percentage"]; has {
-		if pct, ok := toUint(v.Value()); ok && pct <= 100 {
-			a.send(core.ProgressEvent{Kind: core.EventOverall,
-				Fraction: float64(pct) / 100.0, Remaining: a.remaining})
+		if pct, ok := toUint(v.Value()); ok {
+			if pct <= 100 {
+				a.send(core.ProgressEvent{Kind: core.EventOverall,
+					Fraction: float64(pct) / 100.0, Remaining: a.remaining})
+			} else if a.stage == core.StageInstall {
+				// PackageKit uses 101 (PK_BACKEND_PERCENTAGE_INVALID) for
+				// indeterminate phases such as post-install scriptlets.
+				a.remaining = 0
+				a.send(core.ProgressEvent{Kind: core.EventOverall, Fraction: -1})
+			}
 		}
 	}
+}
+
+// pkStatusShouldLog picks the major transaction milestones worth recording in
+// the Activity Log so long system runs aren't silent there.
+func pkStatusShouldLog(s uint64) bool {
+	switch s {
+	case 13, 8, 14, 15, 16: // DEP_RESOLVE, DOWNLOAD, SIG_CHECK, TEST_COMMIT, COMMIT
+		return true
+	}
+	return false
 }
 
 func pkInfoLabel(info uint64) string {

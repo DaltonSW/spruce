@@ -2,7 +2,10 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +32,94 @@ const (
 
 	// Filter bitfield, same enum-indexed encoding as above.
 	pkFilterInstalled = uint64(1 << 2) // PK_FILTER_ENUM_INSTALLED
+
+	// PkErrorEnum values (sequential, from libpackagekit-glib2).
+	pkErrorNoNetwork                 = 2
+	pkErrorGPGFailure                = 5
+	pkErrorPackageDownloadFailed     = 10
+	pkErrorDepResolutionFailed       = 13
+	pkErrorTransactionError          = 16
+	pkErrorTransactionCancelled      = 17
+	pkErrorCannotGetLock             = 26
+	pkErrorFileConflicts             = 35
+	pkErrorPackageConflicts          = 36
+	pkErrorNoMoreMirrorsToTry        = 43
+	pkErrorNoSpaceOnDevice           = 46
+	pkErrorNotAuthorized             = 48
+	pkErrorCannotInstallRepoUnsigned = 50
+	pkErrorCannotUpdateRepoUnsigned  = 51
+
+	// PkExitEnum values (sequential, from libpackagekit-glib2).
+	pkExitSuccess       = 1
+	pkExitFailed        = 2
+	pkExitCancelled     = 3
+	pkExitKeyRequired   = 4
+	pkExitEulaRequired  = 5
+	pkExitKilled        = 6
+	pkExitNeedUntrusted = 8
 )
+
+// pkError carries both PackageKit's structured PkErrorEnum and its detail text
+// so callers can classify errors (e.g. stale-cache download failures) and never
+// surface an empty error string.
+type pkError struct {
+	code    uint64
+	details string
+}
+
+func (e *pkError) Error() string {
+	if s := strings.TrimSpace(e.details); s != "" {
+		return s
+	}
+	return pkErrorLabel(e.code)
+}
+
+func pkErrorFromSignal(body []any) *pkError {
+	var code uint64
+	var details string
+	if len(body) > 0 {
+		code, _ = toUint(body[0])
+	}
+	if len(body) > 1 {
+		details, _ = body[1].(string)
+	}
+	return &pkError{code: code, details: details}
+}
+
+func pkExitError(body []any) error {
+	if len(body) == 0 {
+		return nil
+	}
+	exit, ok := toUint(body[0])
+	if !ok || exit == pkExitSuccess {
+		return nil
+	}
+	return fmt.Errorf("%s", pkExitLabel(exit))
+}
+
+func pkIsDownloadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pke *pkError
+	if errors.As(err, &pke) {
+		if pke.code == pkErrorPackageDownloadFailed || pke.code == pkErrorNoMoreMirrorsToTry {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "failed to download packages") ||
+		strings.Contains(lower, "cannot download") ||
+		strings.Contains(lower, "all mirrors were tried")
+}
+
+func formatPkApplyError(err error) string {
+	msg := err.Error()
+	if pkIsDownloadError(err) {
+		return msg + " (repository metadata may be stale — press enter then ctrl+r to rescan)"
+	}
+	return msg
+}
 
 func (PackageKit) Name() string  { return "system" }
 func (PackageKit) Icon() string  { return "" }       // nf-fa-linux (Tux)
@@ -135,18 +225,74 @@ func runTransaction(
 			short := sig.Name[strings.LastIndexByte(sig.Name, '.')+1:]
 			switch short {
 			case "ErrorCode":
-				details := ""
-				if len(sig.Body) > 1 {
-					details, _ = sig.Body[1].(string)
-				}
-				return fmt.Errorf("%s", details)
+				return pkErrorFromSignal(sig.Body)
 			case "Finished":
-				return nil
+				return pkExitError(sig.Body)
 			default:
-				onSignal(short, sig.Body)
+				if onSignal != nil {
+					onSignal(short, sig.Body)
+				}
 			}
 		}
 	}
+}
+
+func pkRefreshMarkerPath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "spruce", "pk-refresh-needed")
+}
+
+func pkNeedsRefresh() bool {
+	p := pkRefreshMarkerPath()
+	if p == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func pkMarkNeedsRefresh() {
+	p := pkRefreshMarkerPath()
+	if p == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(p, nil, 0o644)
+}
+
+func pkClearNeedsRefresh() {
+	if p := pkRefreshMarkerPath(); p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+func refreshCache(ctx context.Context, conn *dbus.Conn, force bool) error {
+	tpath, err := createTransaction(ctx, conn)
+	if err != nil {
+		return err
+	}
+	return runTransaction(ctx, conn, tpath, pkTxIface+".RefreshCache", []any{force}, nil)
+}
+
+// Refresh implements core.Refresher, forcing PackageKit to re-fetch repository
+// metadata so stale mirror caches don't survive an explicit user rescan.
+func (PackageKit) Refresh(ctx context.Context) error {
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := refreshCache(ctx, conn, true); err != nil {
+		return err
+	}
+	pkClearNeedsRefresh()
+	return nil
 }
 
 func (p PackageKit) Check(ctx context.Context) ([]core.Update, error) {
@@ -162,6 +308,17 @@ func (PackageKit) CheckProgressive(ctx context.Context, emit func([]core.Update)
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
+
+	// If a prior Apply hit a package-download error (e.g. superseded RPMs on
+	// mirrors), force-refresh repo metadata once before querying updates again.
+	if pkNeedsRefresh() {
+		if refreshCache(ctx, conn, true) == nil {
+			pkClearNeedsRefresh()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	tpath, err := createTransaction(ctx, conn)
 	if err != nil {
@@ -364,15 +521,69 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 			case <-ctx.Done():
 			}
 		})
+		track.enableHookWatcher(ctx, packageKitPID(ctx, conn))
+		defer track.stopHooks()
 		err = runTransaction(ctx, conn, tpath,
 			pkTxIface+".UpdatePackages", []any{pkFlagOnlyTrusted, ids}, track.signal)
+		track.stopHooks()
 		if err != nil {
-			events <- core.ProgressEvent{Kind: core.EventError, Source: "system", Text: err.Error()}
+			if pkIsDownloadError(err) {
+				pkMarkNeedsRefresh()
+			}
+			events <- core.ProgressEvent{Kind: core.EventError, Source: "system", Text: formatPkApplyError(err)}
 		}
 		events <- core.ProgressEvent{Kind: core.EventDone, Source: "system", OK: err == nil}
 	}()
 
 	return events, nil
+}
+
+// pkErrorLabel maps common PkErrorEnum values to a human-readable fallback when
+// PackageKit omits ErrorCode details.
+func pkErrorLabel(code uint64) string {
+	switch code {
+	case pkErrorNoNetwork:
+		return "no network connection"
+	case pkErrorGPGFailure, pkErrorCannotInstallRepoUnsigned, pkErrorCannotUpdateRepoUnsigned:
+		return "package signature verification failed"
+	case pkErrorPackageDownloadFailed, pkErrorNoMoreMirrorsToTry:
+		return "failed to download packages"
+	case pkErrorDepResolutionFailed:
+		return "dependency resolution failed"
+	case pkErrorTransactionError:
+		return "package transaction failed"
+	case pkErrorTransactionCancelled:
+		return "transaction cancelled"
+	case pkErrorCannotGetLock:
+		return "could not acquire package manager lock"
+	case pkErrorFileConflicts:
+		return "file conflict in transaction"
+	case pkErrorPackageConflicts:
+		return "package conflict in transaction"
+	case pkErrorNoSpaceOnDevice:
+		return "not enough disk space"
+	case pkErrorNotAuthorized:
+		return "authorization failed"
+	default:
+		return fmt.Sprintf("PackageKit error (%d)", code)
+	}
+}
+
+func pkExitLabel(exit uint64) string {
+	switch exit {
+	case pkExitCancelled:
+		return "transaction cancelled"
+	case pkExitKeyRequired:
+		return "repository GPG key import required"
+	case pkExitEulaRequired:
+		return "license agreement required"
+	case pkExitKilled:
+		return "transaction killed"
+	case pkExitNeedUntrusted:
+		return "untrusted packages require confirmation"
+	default:
+		return "package transaction failed"
+	}
 }
 
 // pkStatusLabel maps a PkStatusEnum (sequential, not a bitfield) to a phase

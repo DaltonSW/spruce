@@ -58,6 +58,42 @@ func TestFailedApplyShowsFullError(t *testing.T) {
 	}
 }
 
+// A failed apply with far more packages than fit on screen must still reserve
+// room at the bottom of the panel for the full wrapped error.
+func TestFailedApplyShowsFullErrorWithLargePackageList(t *testing.T) {
+	m := New(context.TODO(), func() {}, Options{})
+	m.state = stateApplying
+	m.width, m.height = 80, 24
+
+	m.discovered = append(m.discovered, "system")
+	pkgs := make([]core.Update, 80)
+	for i := range pkgs {
+		u := core.Update{
+			Name:           "pkg-" + string(rune('a'+i%26)) + "-" + string(rune('0'+i/26)),
+			CurrentVersion: "1.0",
+			NewVersion:     "2.0",
+			Source:         "system",
+		}
+		pkgs[i] = u
+		m.rows = append(m.rows, row{source: "system", update: u})
+	}
+	m.applying = map[string][]core.Update{"system": pkgs}
+	m.syncAllPanels()
+
+	errMsg := "Failed to download packages (repository metadata may be stale — press enter then ctrl+r to rescan)"
+	m.applyEvent(core.ProgressEvent{Kind: core.EventError, Source: "system", Text: errMsg})
+
+	body := m.viewApplying()
+	if !strings.Contains(normalize(body), normalize(errMsg)) {
+		t.Fatalf("full error was clipped out of large failed panel:\n%s", body)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if w := lipgloss.Width(line); w > m.width {
+			t.Fatalf("line exceeds width %d (%d): %q", m.width, w, line)
+		}
+	}
+}
+
 // A single-package panel has no room for the bottom line, so the transaction
 // status (dnf5's silent depsolve) must surface on the package row itself.
 func TestPrepStatusShowsOnRow(t *testing.T) {

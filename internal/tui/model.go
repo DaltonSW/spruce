@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -53,15 +54,17 @@ type srcState struct {
 	doneItems   map[string]bool // items a backend named in EventItemDone
 
 	// Staged backends (PackageKit) fetch everything before installing anything.
-	stage      core.Stage
-	dlFrac     map[string]float64 // download-stage progress by name; nil if never staged
-	overall    float64            // whole-transaction progress from EventOverall
-	hasOverall bool
-	remaining  time.Duration // backend's own time-left estimate; 0 = unknown
-	logs       []string      // tail of this backend's raw output
+	stage         core.Stage
+	dlFrac        map[string]float64 // download-stage progress by name; nil if never staged
+	overall       float64            // whole-transaction progress from EventOverall
+	hasOverall    bool
+	indeterminate bool          // true when EventOverall reports unknown progress (e.g. post-install hooks)
+	remaining     time.Duration // backend's own time-left estimate; 0 = unknown
+	logs          []string      // tail of this backend's raw output
 
-	started    time.Time
-	finishedAt time.Time // freezes the elapsed timer
+	started     time.Time
+	statusSince time.Time // when st.status last changed
+	finishedAt  time.Time // freezes the elapsed timer
 }
 
 // elapsed is how long this backend has been (or was) applying. Zero before the
@@ -74,6 +77,17 @@ func (st *srcState) elapsed() time.Duration {
 		return st.finishedAt.Sub(st.started)
 	}
 	return time.Since(st.started)
+}
+
+// statusElapsed is how long the current transaction-wide status has been active.
+func (st *srcState) statusElapsed() time.Duration {
+	if st.statusSince.IsZero() {
+		return 0
+	}
+	if !st.finishedAt.IsZero() {
+		return st.finishedAt.Sub(st.statusSince)
+	}
+	return time.Since(st.statusSince)
 }
 
 // markSeen records that name has been the active item, so the apply view can
@@ -560,7 +574,7 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	if len(backends) == 0 {
 		return m, nil
 	}
-	return m, tea.Batch(startCheckCmd(m.ctx, backends, m.checkGen), m.ensureTick())
+	return m, tea.Batch(startRescanCmd(m.ctx, backends, m.checkGen), m.ensureTick())
 }
 
 // returnToUpdates is the fast return from the Done screen: it reuses cached
@@ -1150,9 +1164,15 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 			st.doneItems[ev.Item] = true
 		}
 	case core.EventOverall:
-		st.overall = clamp01(ev.Fraction)
-		st.hasOverall = true
-		st.remaining = ev.Remaining
+		if ev.Fraction < 0 {
+			st.indeterminate = true
+			st.remaining = 0
+		} else {
+			st.indeterminate = false
+			st.overall = clamp01(ev.Fraction)
+			st.hasOverall = true
+			st.remaining = ev.Remaining
+		}
 	case core.EventError:
 		// An item error marks just that row failed (the backend keeps going); a
 		// backend-wide error (no item, e.g. npm's root-owned-prefix bail) fails
@@ -1171,12 +1191,16 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 	case core.EventStatus:
 		// Deliberately touches nothing else, so it can't disturb per-package
 		// state.
-		st.status = ev.Phase
+		if ev.Phase != st.status {
+			st.status = ev.Phase
+			st.statusSince = time.Now()
+		}
 	case core.EventPrompt:
 		st.appendLog("⏸ " + ev.Text)
 		m.appendGlobalLog(ev.Source, "⏸ "+ev.Text, false)
 	case core.EventDone:
 		st.finished = true
+		st.indeterminate = false
 		st.phase = "Done"
 		if st.finishedAt.IsZero() {
 			st.finishedAt = time.Now()
@@ -1203,17 +1227,25 @@ func indexOfPkg(pkgs []core.Update, name string) int {
 	return -1
 }
 
-// appendGlobalLog records one activity-log line, keeping a bounded tail. When
-// scrolled up, the offset grows so the view stays put — but only for lines the
-// current filter shows, or the view would shift under an invisible line.
+// appendGlobalLog records one activity-log line (splitting multi-line messages
+// so embedded newlines can't break the log panel's height), keeping a bounded
+// tail. When scrolled up, the offset grows so the view stays put — but only for
+// lines the current filter shows, or the view would shift under an invisible
+// line.
 func (m *Model) appendGlobalLog(source, text string, isError bool) {
 	const max = 1000
-	m.globalLog = append(m.globalLog, logEntry{source: source, text: text, isError: isError})
+	for _, line := range strings.Split(strings.TrimRight(text, "\r\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		m.globalLog = append(m.globalLog, logEntry{source: source, text: line, isError: isError})
+		if m.logScroll > 0 && (!m.logFailuresOnly || isError) {
+			m.logScroll++
+		}
+	}
 	if len(m.globalLog) > max {
 		m.globalLog = m.globalLog[len(m.globalLog)-max:]
-	}
-	if m.logScroll > 0 && (!m.logFailuresOnly || isError) {
-		m.logScroll++
 	}
 }
 

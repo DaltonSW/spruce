@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"go.dalton.dog/spruce/internal/core"
 )
@@ -68,5 +71,42 @@ func TestFetchedRowShowsRealDownload(t *testing.T) {
 		if got := rowFraction(pkgRowStatus(0, n, st), n, st); got != 0.5 {
 			t.Errorf("%s fraction after downloads = %v, want 0.5", n, got)
 		}
+	}
+}
+
+// During indeterminate phases (e.g. PackageKit RUN_HOOK with Percentage=101),
+// the footer must animate across ticks and display the active hook + phase age.
+func TestIndeterminateHookFooterAnimatesAndShowsPhaseTime(t *testing.T) {
+	m := New(context.TODO(), func() {}, Options{})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventOverall, Source: "system", Fraction: -1})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventStatus, Source: "system", Phase: "building initramfs (dracut)…"})
+
+	st := m.progress["system"]
+	if !st.indeterminate {
+		t.Fatal("negative EventOverall fraction should mark srcState indeterminate")
+	}
+	st.statusSince = time.Now().Add(-65 * time.Second)
+
+	pkgs := []core.Update{{Name: "kernel-core"}}
+	m.tick = 0
+	line0 := m.applyBottomLine(pkgs, st, 1, 1.0, 0, 72)
+	m.tick = 8
+	line1 := m.applyBottomLine(pkgs, st, 1, 1.0, 0, 72)
+
+	if line0 == line1 {
+		t.Errorf("indeterminate footer did not animate between ticks:\n  t0=%q\n  t1=%q", line0, line1)
+	}
+	plain := ansiRE.ReplaceAllString(line0, "")
+	if !strings.Contains(plain, "building initramfs (dracut)…") {
+		t.Errorf("footer missing active hook label: %q", plain)
+	}
+	if !strings.Contains(plain, "1:05") {
+		t.Errorf("footer missing phase elapsed duration: %q", plain)
+	}
+
+	// EventDone clears indeterminate cleanly.
+	m.applyEvent(core.ProgressEvent{Kind: core.EventDone, Source: "system", OK: true})
+	if st.indeterminate {
+		t.Error("EventDone should clear indeterminate")
 	}
 }

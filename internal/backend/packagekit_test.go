@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,5 +71,46 @@ collect:
 	}
 	if dones != 1 || !doneOK {
 		t.Errorf("got %d EventDone (ok=%v), want exactly one successful done", dones, doneOK)
+	}
+}
+
+func TestPkErrorAndExitSignals(t *testing.T) {
+	// Empty details fall back to a readable PkErrorEnum label instead of "".
+	empty := pkErrorFromSignal([]any{uint32(pkErrorPackageDownloadFailed), "   "})
+	if empty.Error() != "failed to download packages" {
+		t.Errorf("empty-details error = %q, want %q", empty.Error(), "failed to download packages")
+	}
+	if !pkIsDownloadError(empty) {
+		t.Error("pkErrorPackageDownloadFailed should be classified as a download error")
+	}
+
+	// dnf5 surfaces PackageDownloadError under transaction-error (16) with
+	// "Failed to download packages"; it should still get the stale-cache hint.
+	dnf5DL := pkErrorFromSignal([]any{uint32(pkErrorTransactionError), "Failed to download packages"})
+	if !pkIsDownloadError(dnf5DL) {
+		t.Error("dnf5 Failed to download packages should be classified as a download error")
+	}
+	if got := formatPkApplyError(dnf5DL); !strings.Contains(got, "ctrl+r") {
+		t.Errorf("download error %q missing rescan hint", got)
+	}
+
+	// Non-download errors pass through verbatim.
+	other := pkErrorFromSignal([]any{uint32(pkErrorDepResolutionFailed), "nothing provides libfoo.so.6"})
+	if pkIsDownloadError(other) {
+		t.Error("dep resolution error misclassified as download error")
+	}
+	if got := formatPkApplyError(other); got != "nothing provides libfoo.so.6" {
+		t.Errorf("other error = %q, want verbatim details", got)
+	}
+
+	// Finished signals report non-success exits instead of silently succeeding.
+	if err := pkExitError([]any{uint32(pkExitSuccess), uint32(100)}); err != nil {
+		t.Errorf("pkExitSuccess returned error: %v", err)
+	}
+	if err := pkExitError([]any{uint32(pkExitFailed), uint32(100)}); err == nil {
+		t.Error("pkExitFailed returned nil error")
+	}
+	if err := pkExitError([]any{uint32(pkExitKeyRequired), uint32(100)}); err == nil || !strings.Contains(err.Error(), "GPG") {
+		t.Errorf("pkExitKeyRequired error = %v, want GPG key hint", err)
 	}
 }

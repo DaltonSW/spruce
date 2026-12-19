@@ -164,21 +164,32 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 
 	body := make([]string, 0, contentH)
 
-	// Failed apply: the package list, then the full wrapped error (the layout
-	// sized the panel to fit it).
+	// Failed apply: the package list (scrolled to the active item), then the
+	// full wrapped error reserved at the bottom so large package lists never
+	// clip the error out of view.
 	if st != nil && st.failed && st.errText != "" {
+		errLines := wrapLines("✗ "+st.errText, contentW)
+		errH := min(len(errLines), contentH)
+		spacerH := 0
+		if contentH-errH >= 2 && total > 0 {
+			spacerH = 1
+		}
+		listH := contentH - errH - spacerH
+
 		barW := applyBarWidth(contentW)
 		nameW, newW := m.applyColWidthsForWidth(src, totalW)
-		for i := 0; i < total && len(body) < contentH; i++ {
+		offset := 0
+		if total > listH {
+			offset = clampInt(activeRow(pkgs, st)-listH/2, 0, total-listH)
+		}
+		end := min(offset+listH, total)
+		for i := offset; i < end; i++ {
 			body = append(body, padRight(m.renderApplyRow(i, pkgs[i], st, nameW, newW, barW, contentW), contentW))
 		}
-		if len(body) < contentH {
+		if spacerH == 1 {
 			body = append(body, padRight("", contentW))
 		}
-		for _, l := range wrapLines("✗ "+st.errText, contentW) {
-			if len(body) >= contentH {
-				break
-			}
+		for _, l := range errLines[:errH] {
 			body = append(body, padRight(errStyle.Render(l), contentW))
 		}
 		for len(body) < contentH {
@@ -396,6 +407,25 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 		}
 		return note
 	default:
+		// Indeterminate phase (e.g. PackageKit post-install hooks where
+		// Percentage=101): sweep an animated bar with a live spinner, active
+		// hook label, and phase timer instead of freezing at 100%.
+		if st != nil && !st.finished && st.indeterminate {
+			label := st.status
+			if label == "" {
+				label = "working…"
+			}
+			if d := st.statusElapsed(); d >= 5*time.Second {
+				label += sepTight + formatDuration(d)
+			}
+			right := m.spinner.View() + " " + label
+			const minBar = 8
+			if rightW := lipgloss.Width(right); rightW+2+minBar <= w {
+				barW := max(w-rightW-2, minBar)
+				return indeterminateBar(barW, m.tick) + "  " + dimStyle.Render(right)
+			}
+			return dimStyle.Render(truncate(right, max(w, 1)))
+		}
 		// Silent prep phase (dnf5 spends seconds on metadata/depsolve before its
 		// first signal): show a spinner rather than a frozen 0% bar.
 		if st != nil && !st.finished && st.item == "" && done == 0 && frac == 0 {
@@ -403,7 +433,10 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 			if label == "" {
 				label = "preparing…"
 			}
-			return dimStyle.Render(m.spinner.View() + " " + label)
+			if d := st.statusElapsed(); d >= 5*time.Second {
+				label += sepTight + formatDuration(d)
+			}
+			return dimStyle.Render(truncate(m.spinner.View()+" "+label, max(w, 1)))
 		}
 		frac = clamp01(frac)
 		right := rateETA(st, frac, totalBytes)
@@ -592,6 +625,33 @@ func coloredBar(f float64, w int, fill string) string {
 	}
 	if empty := w - filled; empty > 0 {
 		b.WriteString(dimStyle.Render(strings.Repeat("░", empty)))
+	}
+	return b.String()
+}
+
+// indeterminateBar renders an animated bouncing segment across a dim track so
+// indeterminate phases (like RPM post-install hooks) visibly show live motion.
+func indeterminateBar(w, tick int) string {
+	if w < 4 {
+		return strings.Repeat(" ", max(w, 0))
+	}
+	seg := clampInt(w/4, 2, 6)
+	travel := w - seg
+	if travel <= 0 {
+		return barAccentStyle.Render(strings.Repeat("█", w))
+	}
+	step := (tick / 2) % (2 * travel)
+	pos := step
+	if step > travel {
+		pos = 2*travel - step
+	}
+	var b strings.Builder
+	if pos > 0 {
+		b.WriteString(dimStyle.Render(strings.Repeat("░", pos)))
+	}
+	b.WriteString(barAccentStyle.Render(strings.Repeat("█", seg)))
+	if tail := w - pos - seg; tail > 0 {
+		b.WriteString(dimStyle.Render(strings.Repeat("░", tail)))
 	}
 	return b.String()
 }
