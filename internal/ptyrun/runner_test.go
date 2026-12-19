@@ -192,3 +192,58 @@ func TestStreamCancelEscalatesToSIGKILL(t *testing.T) {
 		t.Fatal("Stream did not escalate to SIGKILL for SIGTERM-ignoring child")
 	}
 }
+
+// TestStreamCancelKillsStragglersAfterLeaderExits verifies a grandchild that
+// ignores SIGTERM and SIGHUP is still killed when the leader exits promptly.
+func TestStreamCancelKillsStragglersAfterLeaderExits(t *testing.T) {
+	orig := cancelGrace
+	cancelGrace = 150 * time.Millisecond
+	t.Cleanup(func() { cancelGrace = orig })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	marker := filepath.Join(t.TempDir(), "survived")
+	argv := []string{"sh", "-c",
+		`trap 'exit 0' TERM; sh -c 'trap "" TERM HUP; echo READY; sleep 0.5; touch "$1"' _ "$1" & wait`,
+		"_", marker}
+	chunks, done := Stream(ctx, argv, Options{})
+
+	var out strings.Builder
+	deadline := time.After(3 * time.Second)
+	for !strings.Contains(out.String(), "READY") {
+		select {
+		case ch, ok := <-chunks:
+			if !ok {
+				t.Fatalf("chunks closed before READY (out=%q)", out.String())
+			}
+			out.WriteString(ch.Data)
+		case <-deadline:
+			t.Fatalf("timed out waiting for READY (out=%q)", out.String())
+		}
+	}
+
+	cancel()
+	for range chunks {
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("done err = %v, want context.Canceled", err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("SIGTERM-ignoring grandchild survived after the leader exited")
+	}
+}
+
+// TestStreamNormalExitKeepsResult verifies a child that exits on its own
+// reports its real exit status even if ctx is cancelled afterwards.
+func TestStreamNormalExitKeepsResult(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	chunks, done := Stream(ctx, []string{"sh", "-c", "echo hi"}, Options{})
+	for range chunks {
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("done err = %v, want nil for a child that exited cleanly", err)
+	}
+}

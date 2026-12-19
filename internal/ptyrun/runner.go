@@ -114,45 +114,57 @@ func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-c
 
 	go func() {
 		var waitErr error
-		waited := false
+		terminated := false
 		defer func() {
 			_ = ptmx.Close()
 			close(chunks)
-			if !waited {
+			if terminated {
+				// Report cancellation only when we actually killed the child, so an
+				// item that exited on its own keeps its real result.
+				waitErr = ctx.Err()
+			} else {
 				waitErr = cmd.Wait()
-			}
-			if cerr := ctx.Err(); cerr != nil {
-				waitErr = cerr
 			}
 			done <- waitErr
 			_ = devNull.Close()
 		}()
 
 		terminateGroup := func() {
+			terminated = true
 			if cmd.Process != nil {
 				// Setsid makes cmd.Process.Pid the process group leader; send
 				// SIGTERM to the whole group first so tools can clean up locks,
 				// then escalate to SIGKILL if they don't exit within cancelGrace.
 				pgid := cmd.Process.Pid
+				deadline := time.Now().Add(cancelGrace)
 				_ = syscall.Kill(-pgid, syscall.SIGTERM)
 				_ = cmd.Process.Signal(syscall.SIGTERM)
 
-				waitDone := make(chan error, 1)
-				go func() { waitDone <- cmd.Wait() }()
-				waited = true
+				// The exit status is moot once cancelled; Wait just reaps.
+				waitDone := make(chan struct{})
+				go func() { _ = cmd.Wait(); close(waitDone) }()
 
 				timer := time.NewTimer(cancelGrace)
 				select {
-				case waitErr = <-waitDone:
+				case <-waitDone:
 					timer.Stop()
 				case <-timer.C:
 					_ = syscall.Kill(-pgid, syscall.SIGKILL)
 					_ = cmd.Process.Kill()
-					waitErr = <-waitDone
+					<-waitDone
+				}
+				// The leader exiting doesn't mean the group did: give stragglers
+				// the rest of the grace period, then SIGKILL whatever is left.
+				for syscall.Kill(-pgid, 0) == nil {
+					if !time.Now().Before(deadline) {
+						_ = syscall.Kill(-pgid, syscall.SIGKILL)
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
 				}
 			}
-			// Close ptmx before draining raw so any escaped grandchild holding
-			// the slave fd cannot block ptmx.Read indefinitely.
+			// ptmx is in blocking mode (creack/pty calls Fd()), so Close alone
+			// won't unblock Read; draining relies on the group being dead above.
 			_ = ptmx.Close()
 			for range raw {
 			}
@@ -165,6 +177,11 @@ func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-c
 				return
 			case s, ok := <-raw:
 				if !ok {
+					// The reader also exits on ctx.Done, closing raw while the
+					// child may still be running: terminate rather than Wait.
+					if ctx.Err() != nil {
+						terminateGroup()
+					}
 					return
 				}
 				select {
