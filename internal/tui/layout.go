@@ -10,7 +10,7 @@ import (
 )
 
 // gradLUT precomputes SGR foreground escape sequences around gradPalette so
-// gradientBox avoids HCL blending and lipgloss style allocations at 30fps.
+// gradientBox avoids HCL blending and lipgloss style allocations every tick.
 const gradLUTLen = 256
 
 var gradLUT [gradLUTLen]string

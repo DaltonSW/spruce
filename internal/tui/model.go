@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
 
@@ -149,8 +148,7 @@ type Model struct {
 	state         state
 	width, height int
 
-	keys    keyMap
-	spinner spinner.Model
+	keys keyMap
 
 	// Discovery results, keyed for Apply routing.
 	byName map[string]core.Backend
@@ -227,9 +225,8 @@ type Model struct {
 	// updateVer is the launch-time release check result; nil until it returns.
 	updateVer *versionResult
 
-	tick     int  // 30fps counter driving the gradient border phase
-	ticking  bool // gradient tick loop is running
-	spinning bool // spinner tick loop is running
+	tick    int  // unified animation counter driving borders, spinner, and bars
+	ticking bool // animation tick loop is running
 }
 
 // Options carries the CLI flags that shape a run.
@@ -247,17 +244,11 @@ type Options struct {
 // New builds the initial model. ctx is cancelled when the user quits, which
 // aborts any in-flight backend work.
 func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
-	sp := spinner.New(spinner.WithSpinner(spinner.Spinner{
-		Frames: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
-		FPS:    time.Second / 10,
-	}))
-
 	return Model{
 		ctx:              ctx,
 		cancel:           cancel,
 		state:            stateDiscovering,
 		keys:             defaultKeys(),
-		spinner:          sp,
 		byName:           map[string]core.Backend{},
 		errs:             map[string]string{},
 		checking:         map[string]bool{},
@@ -273,13 +264,26 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
 		dryRun:           opts.DryRun,
 		version:          opts.Version,
 		cfg:              opts.Config,
-		ticking:          true, // Init starts both tick loops
-		spinning:         true,
+		ticking:          true, // Init starts the tick loop
 	}
 }
 
+var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// spin returns the current braille spinner frame, derived from the unified
+// animation clock so spinners never trigger extra off-beat redraws.
+func (m Model) spin() string {
+	return spinnerFrames[m.tick%len(spinnerFrames)]
+}
+
+// borderPhase returns the gradient border sweep position (in palette loops),
+// scaled so the rotation speed stays constant regardless of animFPS.
+func (m Model) borderPhase() float64 {
+	return float64(m.tick) * (0.9 / animFPS)
+}
+
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd(), m.spinner.Tick)
+	return tea.Batch(availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd())
 }
 
 // animating reports whether anything on screen needs the spinner/gradient
@@ -307,15 +311,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.ticking = false
 		return m, nil
-
-	case spinner.TickMsg:
-		if !m.animating() {
-			m.spinning = false
-			return m, nil
-		}
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		return m, cmd
 
 	case availableMsg:
 		return m.onAvailable(msg)
@@ -898,20 +893,15 @@ func (m Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ensureTick restarts the animation loops, which halt themselves when idle.
-// Call on re-entering an animating state. The per-loop guards prevent stacking
-// two loops (double-speed animation).
+// ensureTick restarts the animation loop, which halts itself when idle. Call
+// on re-entering an animating state. The guard prevents stacking two loops
+// (double-speed animation).
 func (m *Model) ensureTick() tea.Cmd {
-	var cmds []tea.Cmd
-	if !m.ticking {
-		m.ticking = true
-		cmds = append(cmds, tickCmd())
+	if m.ticking {
+		return nil
 	}
-	if !m.spinning {
-		m.spinning = true
-		cmds = append(cmds, m.spinner.Tick)
-	}
-	return tea.Batch(cmds...)
+	m.ticking = true
+	return tickCmd()
 }
 
 // onAvailable shows every detected backend's panel right away, then starts the

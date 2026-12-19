@@ -150,7 +150,7 @@ func (m Model) installModal() string {
 // so callers can append it unconditionally.
 func (m Model) planLines() []string {
 	if m.planning {
-		return []string{"", dimStyle.Render(m.spinner.View() + " resolving dependencies…")}
+		return []string{"", dimStyle.Render(m.spin() + " resolving dependencies…")}
 	}
 	var notes []string
 	for _, s := range m.panelSources() {

@@ -13,10 +13,12 @@ import (
 	"go.dalton.dog/spruce/internal/version"
 )
 
-// tickCmd runs at 30fps so the gradient border sweeps smoothly; spin() slows
-// the braille spinner back down.
+// animFPS is the single animation clock driving the rotating gradient border,
+// braille spinner, and indeterminate progress bar in lockstep.
+const animFPS = 12
+
 func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second/30, func(time.Time) tea.Msg { return tickMsg{} })
+	return tea.Tick(time.Second/animFPS, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
 // --- message types ---------------------------------------------------------

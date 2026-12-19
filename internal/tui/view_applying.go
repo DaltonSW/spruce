@@ -41,9 +41,9 @@ func (m Model) viewApplying() string {
 	status := dimStyle.Render(fmt.Sprintf("%d of %d package managers finished", done, total))
 	switch {
 	case m.cancelling:
-		status = pinStyle.Render(fmt.Sprintf("%s cancelling…%spress ctrl+c again to force quit", m.spinner.View(), sep))
+		status = pinStyle.Render(fmt.Sprintf("%s cancelling…%spress ctrl+c again to force quit", m.spin(), sep))
 	case m.state != stateDone:
-		status = dimStyle.Render(fmt.Sprintf("%s applying%s%s", m.spinner.View(), sep,
+		status = dimStyle.Render(fmt.Sprintf("%s applying%s%s", m.spin(), sep,
 			fmt.Sprintf("%d of %d package managers finished", done, total)))
 	}
 	status += m.dryRunBadge()
@@ -276,7 +276,7 @@ func (m Model) renderApplyPanel(src string, totalW, totalH, index int) string {
 	case m.state == stateDone:
 		return solidBoxColor(lines, innerW, colHelp)
 	default:
-		return gradientBox(lines, innerW, innerH, float64(m.tick)*0.03)
+		return gradientBox(lines, innerW, innerH, m.borderPhase())
 	}
 }
 
@@ -334,7 +334,7 @@ func (m Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, b
 	case status == statDone:
 		icon = okStyle.Render("✓")
 	case status == statActive || prepActive:
-		icon = cursorStyle.Render(m.spinner.View())
+		icon = cursorStyle.Render(m.spin())
 	case status == statFailed:
 		icon = errStyle.Render("✗")
 	case status == statFetched:
@@ -418,7 +418,7 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 			if d := st.statusElapsed(); d >= 5*time.Second {
 				label += sepTight + formatDuration(d)
 			}
-			right := m.spinner.View() + " " + label
+			right := m.spin() + " " + label
 			const minBar = 8
 			if rightW := lipgloss.Width(right); rightW+2+minBar <= w {
 				barW := max(w-rightW-2, minBar)
@@ -436,7 +436,7 @@ func (m Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac 
 			if d := st.statusElapsed(); d >= 5*time.Second {
 				label += sepTight + formatDuration(d)
 			}
-			return dimStyle.Render(truncate(m.spinner.View()+" "+label, max(w, 1)))
+			return dimStyle.Render(truncate(m.spin()+" "+label, max(w, 1)))
 		}
 		frac = clamp01(frac)
 		right := rateETA(st, frac, totalBytes)
@@ -640,7 +640,7 @@ func indeterminateBar(w, tick int) string {
 	if travel <= 0 {
 		return barAccentStyle.Render(strings.Repeat("█", w))
 	}
-	step := (tick / 2) % (2 * travel)
+	step := tick % (2 * travel)
 	pos := step
 	if step > travel {
 		pos = 2*travel - step

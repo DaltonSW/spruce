@@ -201,7 +201,7 @@ var (
 
 // headerBoxFor renders headerBox at a precomputed column width, avoiding a
 // duplicate layout pass when the caller already computed the grid. Results are
-// cached by (colW, version, updateVer) since the banner is static at 30fps.
+// cached by (colW, version, updateVer) since the banner is static across ticks.
 func (m Model) headerBoxFor(colW int) string {
 	key := headerCacheKey{colW: colW, version: m.version}
 	if m.updateVer != nil && m.updateVer.Available {
@@ -283,7 +283,7 @@ func (m Model) View() tea.View {
 }
 
 func (m Model) viewDiscovering() string {
-	return fmt.Sprintf("%s Looking for available package managers…", m.spinner.View())
+	return fmt.Sprintf("%s Looking for available package managers…", m.spin())
 }
 
 func (m Model) viewSelecting() string {
@@ -330,7 +330,7 @@ func (m Model) viewSelecting() string {
 		status += dimStyle.Render(sep + formatBytes(b) + " to download")
 	}
 	if n := len(m.checking); n > 0 {
-		status += dimStyle.Render(fmt.Sprintf("%s%s checking %d…", sep, m.spinner.View(), n))
+		status += dimStyle.Render(fmt.Sprintf("%s%s checking %d…", sep, m.spin(), n))
 	}
 	if m.checkWait != "" {
 		status += pinStyle.Render(sep + "wait for " + m.checkWait + " to finish checking")
@@ -579,9 +579,9 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 	right := fmt.Sprintf(" %d/%d", sel, len(rs))
 	if checking {
 		if len(rs) > 0 {
-			right = fmt.Sprintf(" %d/%d %s", sel, len(rs), m.spinner.View())
+			right = fmt.Sprintf(" %d/%d %s", sel, len(rs), m.spin())
 		} else {
-			right = " " + m.spinner.View()
+			right = " " + m.spin()
 		}
 	}
 
@@ -591,7 +591,7 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 	contentH := max(innerH-1, 1)
 	switch {
 	case checking && len(rs) == 0:
-		fillCentered(&lines, contentH, contentW, dimStyle.Render(m.spinner.View()+" checking for updates…"))
+		fillCentered(&lines, contentH, contentW, dimStyle.Render(m.spin()+" checking for updates…"))
 	case errored:
 		fillCentered(&lines, contentH, contentW, errStyle.Render(truncate("✗ "+errText, max(contentW-2, 1))))
 	case len(rs) == 0:
@@ -633,7 +633,7 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 
 	// While checking, the gradient border rotates each tick.
 	if checking {
-		return gradientBox(lines, innerW, innerH, float64(m.tick)*0.03)
+		return gradientBox(lines, innerW, innerH, m.borderPhase())
 	}
 	return solidBox(lines, innerW, focused, m.sourceColor(src))
 }
