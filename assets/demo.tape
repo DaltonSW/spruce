@@ -1,7 +1,6 @@
 # spruce demo
-# Render from the repo root with: vhs assets/demo.tape
 
-Output assets/demo.gif
+Output demo.gif
 
 Set Theme "Catppuccin Mocha"
 Set FontFamily "MartianMono NFM"
