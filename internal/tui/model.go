@@ -163,6 +163,9 @@ type Model struct {
 	checkGen   map[string]int  // per-backend check generation; drops stale in-flight results
 	selected   map[string]bool // keyed by Update.ID()
 	focus      int             // index into panels()
+	// checkWait names a backend whose in-flight Check blocked a review/install,
+	// shown in the status line until the next key or that check finishing.
+	checkWait string
 
 	// allNames is every detected backend, ignored or not, for the
 	// manage-backends screen. manageCursor indexes into it.
@@ -635,6 +638,7 @@ func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	m.checkWait = ""
 	switch {
 	case key.Matches(msg, m.keys.Quit):
 		m.cancel()
@@ -696,10 +700,17 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.dryRun = !m.dryRun
 	case key.Matches(msg, m.keys.Review):
 		if m.anySelected() {
+			sel := m.selectionByBackend()
+			if m.blockOnChecking(sel) {
+				return m, nil
+			}
 			m.state = stateReviewing
-			return m.startPlanning(m.selectionByBackend())
+			return m.startPlanning(sel)
 		}
 	case key.Matches(msg, m.keys.InstallPanel):
+		if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
+			return m, nil
+		}
 		// N, then a, then Enter in one keystroke.
 		m.setAll(false)
 		m.setAllInSource(m.focusedSource(), true)
@@ -709,6 +720,9 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Matches(msg, m.keys.Install):
 		if r, ok := m.currentRow(); ok {
+			if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
+				return m, nil
+			}
 			rr := r
 			m.installTarget = &rr
 			m.state = stateConfirmInstall
@@ -720,6 +734,19 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// blockOnChecking reports whether any backend in sel is still checking, so a
+// plan is never built from a progressive check's partial rows (no sizes or
+// installed versions yet). Records the first such backend in m.checkWait.
+func (m *Model) blockOnChecking(sel map[string][]core.Update) bool {
+	for _, name := range m.panels() {
+		if _, ok := sel[name]; ok && m.checking[name] {
+			m.checkWait = name
+			return true
+		}
+	}
+	return false
 }
 
 // cancelPlanning invalidates any in-flight resolvePlansCmd and cancels its
@@ -985,6 +1012,9 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	}
 	if !msg.partial {
 		delete(m.checking, name)
+		if m.checkWait == name {
+			m.checkWait = ""
+		}
 	}
 	priorSel := map[string]bool{}
 	for _, row := range m.rows {

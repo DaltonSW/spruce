@@ -332,6 +332,9 @@ func (m Model) viewSelecting() string {
 	if n := len(m.checking); n > 0 {
 		status += dimStyle.Render(fmt.Sprintf("%s%s checking %d…", sep, m.spinner.View(), n))
 	}
+	if m.checkWait != "" {
+		status += pinStyle.Render(sep + "wait for " + m.checkWait + " to finish checking")
+	}
 	status += m.dryRunBadge()
 	b.WriteString(status + "\n")
 	b.WriteString(helpGroups(m.width, m.keys.selectingHelp()))

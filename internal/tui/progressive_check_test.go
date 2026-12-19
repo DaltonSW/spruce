@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"go.dalton.dog/spruce/internal/core"
 )
 
@@ -139,5 +141,52 @@ func TestRescanCallsRefresher(t *testing.T) {
 	}
 	if len(order) != 2 || order[0] != "refresh" || order[1] != "check" {
 		t.Errorf("call order = %v, want [refresh check]", order)
+	}
+}
+
+// Review and install must wait for a progressive check to finish, so plans are
+// never built from partial rows that lack sizes and installed versions.
+func TestReviewBlockedWhileProgressiveCheckRuns(t *testing.T) {
+	b := progressiveFakeBackend{
+		fakeBackend: fakeBackend{name: "system"},
+		snapshots:   [][]core.Update{{{Name: "bash", NewVersion: "5.2.2", Source: "system"}}},
+		final:       []core.Update{{Name: "bash", CurrentVersion: "5.2.1", NewVersion: "5.2.2", Source: "system", SizeBytes: 2_000_000}},
+	}
+
+	m := New(context.Background(), func() {}, Options{})
+	m.width, m.height = 100, 30
+	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{b}})
+	m = tm.(Model)
+	streamMsg := startCheckCmd(context.Background(), []core.Backend{b}, m.checkGen)().(checkStreamMsg)
+	tm, next := m.Update(streamMsg)
+	m = tm.(Model)
+	tm, next = m.Update(next().(checkedMsg)) // partial
+	m = tm.(Model)
+
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	install := tea.KeyPressMsg{Code: 'i', Text: "i"}
+	for _, k := range []tea.KeyPressMsg{enter, install} {
+		tm, _ = m.keySelecting(k)
+		got := tm.(Model)
+		if got.state != stateSelecting {
+			t.Fatalf("%q during partial check moved to state %v, want selecting", k.String(), got.state)
+		}
+		if got.checkWait != "system" {
+			t.Errorf("%q: checkWait = %q, want system", k.String(), got.checkWait)
+		}
+		if body := got.viewSelecting(); !strings.Contains(body, "wait for system to finish checking") {
+			t.Errorf("%q: status line missing wait hint:\n%s", k.String(), body)
+		}
+	}
+
+	tm, _ = m.Update(next().(checkedMsg)) // final
+	m = tm.(Model)
+	tm, _ = m.keySelecting(enter)
+	m = tm.(Model)
+	if m.state != stateReviewing {
+		t.Fatalf("review after final check: state = %v, want reviewing", m.state)
+	}
+	if p := m.plans["system"]; len(p.Selected) == 1 && p.Selected[0].SizeBytes != 2_000_000 {
+		t.Errorf("plan built from partial row: %+v", p.Selected[0])
 	}
 }
