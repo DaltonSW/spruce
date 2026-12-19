@@ -4,12 +4,18 @@ package ptyrun
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 )
+
+// cancelGrace is how long Stream waits after SIGTERM before escalating to
+// SIGKILL, giving package managers a chance to release lockfiles cleanly.
+var cancelGrace = time.Second
 
 // Chunk is a piece of child output.
 type Chunk struct {
@@ -24,12 +30,24 @@ type Options struct {
 
 // Stream spawns argv under a PTY and returns a channel of output chunks plus an
 // error channel that yields the exit result exactly once after the chunk
-// channel closes. The child is killed if ctx is cancelled.
+// channel closes. The child and its process group are killed if ctx is
+// cancelled.
 func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-chan error) {
 	chunks := make(chan Chunk, 32)
 	done := make(chan error, 1)
 
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if len(argv) == 0 {
+		close(chunks)
+		done <- errors.New("ptyrun: empty argv")
+		return chunks, done
+	}
+	if err := ctx.Err(); err != nil {
+		close(chunks)
+		done <- err
+		return chunks, done
+	}
+
+	cmd := exec.Command(argv[0], argv[1:]...)
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	} else {
@@ -82,45 +100,99 @@ func Stream(ctx context.Context, argv []string, opts Options) (<-chan Chunk, <-c
 		for {
 			n, rerr := ptmx.Read(buf)
 			if n > 0 {
-				raw <- string(buf[:n])
+				select {
+				case raw <- string(buf[:n]):
+				case <-ctx.Done():
+					return
+				}
 			}
 			if rerr != nil {
-				return // EOF / EIO when the child exits and closes the PTY
+				return // EOF / EIO when the child exits or ptmx closes
 			}
 		}
 	}()
 
 	go func() {
+		var waitErr error
+		terminated := false
 		defer func() {
 			_ = ptmx.Close()
 			close(chunks)
-			done <- cmd.Wait()
+			if terminated {
+				// Report cancellation only when we actually killed the child, so an
+				// item that exited on its own keeps its real result.
+				waitErr = ctx.Err()
+			} else {
+				waitErr = cmd.Wait()
+			}
+			done <- waitErr
 			_ = devNull.Close()
 		}()
+
+		terminateGroup := func() {
+			terminated = true
+			if cmd.Process != nil {
+				// Setsid makes cmd.Process.Pid the process group leader; send
+				// SIGTERM to the whole group first so tools can clean up locks,
+				// then escalate to SIGKILL if they don't exit within cancelGrace.
+				pgid := cmd.Process.Pid
+				deadline := time.Now().Add(cancelGrace)
+				_ = syscall.Kill(-pgid, syscall.SIGTERM)
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+
+				// The exit status is moot once cancelled; Wait just reaps.
+				waitDone := make(chan struct{})
+				go func() { _ = cmd.Wait(); close(waitDone) }()
+
+				timer := time.NewTimer(cancelGrace)
+				select {
+				case <-waitDone:
+					timer.Stop()
+				case <-timer.C:
+					_ = syscall.Kill(-pgid, syscall.SIGKILL)
+					_ = cmd.Process.Kill()
+					<-waitDone
+				}
+				// The leader exiting doesn't mean the group did: give stragglers
+				// the rest of the grace period, then SIGKILL whatever is left.
+				for syscall.Kill(-pgid, 0) == nil {
+					if !time.Now().Before(deadline) {
+						_ = syscall.Kill(-pgid, syscall.SIGKILL)
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			// ptmx is in blocking mode (creack/pty calls Fd()), so Close alone
+			// won't unblock Read; draining relies on the group being dead above.
+			_ = ptmx.Close()
+			for range raw {
+			}
+		}
 
 		for {
 			select {
 			case <-ctx.Done():
-				_ = cmd.Process.Kill()
-				// Drain remaining output until the reader closes.
-				for range raw {
-				}
+				terminateGroup()
 				return
 			case s, ok := <-raw:
 				if !ok {
+					// The reader also exits on ctx.Done, closing raw while the
+					// child may still be running: terminate rather than Wait.
+					if ctx.Err() != nil {
+						terminateGroup()
+					}
 					return
 				}
-				chunks <- Chunk{Data: s}
+				select {
+				case chunks <- Chunk{Data: s}:
+				case <-ctx.Done():
+					terminateGroup()
+					return
+				}
 			}
 		}
 	}()
 
 	return chunks, done
-}
-
-// Answer writes a response (e.g. "y\n") to a child blocked on a prompt via the
-// PTY master.
-func Answer(w *os.File, text string) error {
-	_, err := w.WriteString(text)
-	return err
 }

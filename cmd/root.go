@@ -37,7 +37,8 @@ func newRootCmd() *cobra.Command {
 		Short: "A pretty TUI front-end over your system's package-upgrade workflows",
 		Long: "Spruce up your system. A pretty TUI front-end over the package-upgrade\n" +
 			"workflows that already exist on your machine (system packages via\n" +
-			"PackageKit, brew, flatpak, snap). It does not reimplement any of them.\n\n" +
+			"PackageKit, brew, flatpak, snap, go, npm, pipx, uv). It does not\n" +
+			"reimplement any of them.\n\n" +
 			"By default spruce shows the available updates and waits for you to\n" +
 			"confirm before applying anything. Pass -y to apply them all immediately.",
 		Args:          cobra.NoArgs,
@@ -51,7 +52,7 @@ func newRootCmd() *cobra.Command {
 			if !opts.Demo {
 				cfg, err := config.Load()
 				if err != nil {
-					return fmt.Errorf("Load config: %w", err)
+					return fmt.Errorf("load config: %w", err)
 				}
 				opts.Config = cfg
 			}

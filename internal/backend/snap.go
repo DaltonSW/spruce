@@ -29,18 +29,17 @@ func (Snap) Available() bool {
 	return err == nil
 }
 
-// snapClient is an HTTP client whose transport dials the snapd unix socket.
-// The host in the URL is ignored by snapd; we use a placeholder.
-func snapClient() *http.Client {
-	return &http.Client{
-		Timeout: 0, // long-running refresh changes; we poll instead
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", snapSocket)
-			},
+// snapHTTPClient is a shared HTTP client whose transport dials the snapd unix
+// socket so Check and 500ms refresh polls reuse connections instead of leaking
+// a new transport per request. The host in the URL is ignored by snapd.
+var snapHTTPClient = &http.Client{
+	Timeout: 0, // long-running refresh changes; we poll instead
+	Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", snapSocket)
 		},
-	}
+	},
 }
 
 type snapResp struct {
@@ -55,11 +54,11 @@ func snapGet(ctx context.Context, path string, out *snapResp) error {
 	if err != nil {
 		return err
 	}
-	resp, err := snapClient().Do(req)
+	resp, err := snapHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
@@ -154,9 +153,9 @@ func (s Snap) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 		var r snapResp
 		if err == nil {
 			var resp *http.Response
-			resp, err = snapClient().Do(req)
+			resp, err = snapHTTPClient.Do(req)
 			if err == nil {
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				err = json.NewDecoder(resp.Body).Decode(&r)
 			}
 		}

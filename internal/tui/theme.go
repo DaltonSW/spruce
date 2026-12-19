@@ -26,11 +26,7 @@ const (
 	gradientMiddle    = "#fd6f9c"
 	gradientSecondary = "#b387fa"
 
-	background   = "#121113"
-	colorSuccess = ""
-	colorError   = ""
-	colorWarning = ""
-	colorPinned  = ""
+	background = "#121113"
 )
 
 // gradPalette is the loading border's cyclic color loop. A dim base dominates
@@ -68,6 +64,15 @@ var (
 	helpStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(colHelp))
 	helpKeyStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
 	helpGroupStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colGroup))
+	barAccentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(colAccent))
+
+	// Pre-rendered constant glyphs reused across every row.
+	renderedCursor = cursorStyle.Render("▶ ")
+	renderedCheck  = okStyle.Render("[x]")
+	renderedArrow  = dimStyle.Render(" → ")
+	renderedPin    = pinStyle.Render("(pin)")
+	renderedLBrack = dimStyle.Render("[")
+	renderedRBrack = dimStyle.Render("]")
 )
 
 // 8bitfortress

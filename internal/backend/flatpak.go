@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/dustin/go-humanize"
 
@@ -30,19 +31,46 @@ func (Flatpak) Check(ctx context.Context) ([]core.Update, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(remotes) == 0 {
+		return nil, nil
+	}
 
-	// remote-ls --updates only reports the new version; join installed
-	// versions from `flatpak list` by app id. Best-effort: a failure just
-	// leaves CurrentVersion empty.
-	installed := flatpakInstalledVersions(ctx)
+	// Run `flatpak list` and every remote's `remote-ls --updates` concurrently;
+	// outputs stay in remote order so parsing is deterministic.
+	var (
+		installed map[string]flatpakInstall
+		outputs   = make([][]byte, len(remotes))
+		wg        sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		installed = flatpakInstalledVersions(ctx)
+	}()
+	for i, remote := range remotes {
+		wg.Add(1)
+		go func(i int, remote string) {
+			defer wg.Done()
+			cmd := exec.CommandContext(ctx, "flatpak", "remote-ls", remote, "--updates",
+				"--columns=application,version,origin,commit,download-size")
+			cmd.Env = envBase()
+			out, _ := cmd.Output() // tolerate a failing remote
+			outputs[i] = out
+		}(i, remote)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return parseFlatpakUpdates(outputs, installed), nil
+}
 
+// parseFlatpakUpdates merges tab-separated `remote-ls --updates` outputs with
+// installed version/commit info, deduplicating by app@origin.
+func parseFlatpakUpdates(outputs [][]byte, installed map[string]flatpakInstall) []core.Update {
 	seen := map[string]bool{}
 	var ups []core.Update
-	for _, remote := range remotes {
-		cmd := exec.CommandContext(ctx, "flatpak", "remote-ls", remote, "--updates",
-			"--columns=application,version,origin,commit,download-size")
-		cmd.Env = envBase()
-		out, _ := cmd.Output() // tolerate a failing remote
+	for _, out := range outputs {
 		for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 			if line == "" {
 				continue
@@ -83,7 +111,7 @@ func (Flatpak) Check(ctx context.Context) ([]core.Update, error) {
 			ups = append(ups, u)
 		}
 	}
-	return ups, nil
+	return ups
 }
 
 // shortCommit truncates a flatpak commit hash to a git-like short form.
@@ -171,9 +199,12 @@ func (f Flatpak) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progres
 				Text: "(dry run — fetching only, not deploying)"}
 		}
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			f.runUpdate(ctx, events, u, plan.DryRun)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "flatpak", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "flatpak", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil
@@ -192,37 +223,9 @@ func (f Flatpak) runUpdate(ctx context.Context, events chan<- core.ProgressEvent
 	argv = append(argv, u.Name)
 
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "flatpak", Item: u.Name, Phase: "Updating"}
-
-	chunks, done := ptyrun.Stream(ctx, argv, ptyrun.Options{Env: envBase()})
-
-	var carry string
-	emit := func(line string) {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			return
-		}
-		events <- core.ProgressEvent{Kind: core.EventLog, Source: "flatpak", Item: u.Name, Text: line}
+	streamItem(ctx, events, "flatpak", u.Name, argv, ptyrun.Options{Env: envBase()}, nil, func(line string) {
 		if strings.HasPrefix(line, "Updating") || strings.HasPrefix(line, "Installing") {
 			events <- core.ProgressEvent{Kind: core.EventPhase, Source: "flatpak", Item: u.Name, Phase: "Updating"}
 		}
-	}
-
-	for ch := range chunks {
-		carry += ch.Data
-		for {
-			i := strings.IndexByte(carry, '\n')
-			if i < 0 {
-				break
-			}
-			emit(carry[:i])
-			carry = carry[i+1:]
-		}
-	}
-	emit(carry)
-
-	if err := <-done; err != nil {
-		events <- core.ProgressEvent{Kind: core.EventError, Source: "flatpak", Item: u.Name, Text: err.Error()}
-		return
-	}
-	events <- core.ProgressEvent{Kind: core.EventItemDone, Source: "flatpak", Item: u.Name, OK: true}
+	})
 }

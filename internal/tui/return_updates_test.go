@@ -73,3 +73,28 @@ func inRows(rows []row, u core.Update) bool {
 	}
 	return false
 }
+
+// Returning from a dry run must not prune any rows or selections, since nothing
+// was actually upgraded.
+func TestReturnToUpdatesDryRunKeepsRows(t *testing.T) {
+	m := gridModel(map[string]int{"brew": 2})
+	m.dryRun = true
+	m.applying = m.selectionByBackend()
+	m.progress = map[string]*srcState{
+		"brew": {finished: true},
+	}
+	m.state = stateDone
+
+	wantRows := len(m.rows)
+	tm, _ := m.returnToUpdates()
+	m = tm.(Model)
+
+	if len(m.rows) != wantRows {
+		t.Fatalf("dry-run returnToUpdates pruned rows: got %d, want %d", len(m.rows), wantRows)
+	}
+	for _, r := range m.rows {
+		if !m.selected[r.update.ID()] {
+			t.Errorf("dry-run returnToUpdates cleared selection for %q", r.update.Name)
+		}
+	}
+}

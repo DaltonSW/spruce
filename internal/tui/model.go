@@ -6,10 +6,10 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
 
@@ -53,15 +53,17 @@ type srcState struct {
 	doneItems   map[string]bool // items a backend named in EventItemDone
 
 	// Staged backends (PackageKit) fetch everything before installing anything.
-	stage      core.Stage
-	dlFrac     map[string]float64 // download-stage progress by name; nil if never staged
-	overall    float64            // whole-transaction progress from EventOverall
-	hasOverall bool
-	remaining  time.Duration // backend's own time-left estimate; 0 = unknown
-	logs       []string      // tail of this backend's raw output
+	stage         core.Stage
+	dlFrac        map[string]float64 // download-stage progress by name; nil if never staged
+	overall       float64            // whole-transaction progress from EventOverall
+	hasOverall    bool
+	indeterminate bool          // true when EventOverall reports unknown progress (e.g. post-install hooks)
+	remaining     time.Duration // backend's own time-left estimate; 0 = unknown
+	logs          []string      // tail of this backend's raw output
 
-	started    time.Time
-	finishedAt time.Time // freezes the elapsed timer
+	started     time.Time
+	statusSince time.Time // when st.status last changed
+	finishedAt  time.Time // freezes the elapsed timer
 }
 
 // elapsed is how long this backend has been (or was) applying. Zero before the
@@ -74,6 +76,17 @@ func (st *srcState) elapsed() time.Duration {
 		return st.finishedAt.Sub(st.started)
 	}
 	return time.Since(st.started)
+}
+
+// statusElapsed is how long the current transaction-wide status has been active.
+func (st *srcState) statusElapsed() time.Duration {
+	if st.statusSince.IsZero() {
+		return 0
+	}
+	if !st.finishedAt.IsZero() {
+		return st.finishedAt.Sub(st.statusSince)
+	}
+	return time.Since(st.statusSince)
 }
 
 // markSeen records that name has been the active item, so the apply view can
@@ -135,8 +148,7 @@ type Model struct {
 	state         state
 	width, height int
 
-	keys    keyMap
-	spinner spinner.Model
+	keys keyMap
 
 	// Discovery results, keyed for Apply routing.
 	byName map[string]core.Backend
@@ -146,9 +158,12 @@ type Model struct {
 	rows       []row
 	discovered []string        // detected, non-ignored backends, in Available() order
 	checking   map[string]bool // backends whose Check() hasn't returned yet
-	checkCh    <-chan checkResult
+	checkGen   map[string]int  // per-backend check generation; drops stale in-flight results
 	selected   map[string]bool // keyed by Update.ID()
 	focus      int             // index into panels()
+	// checkWait names a backend whose in-flight Check blocked a review/install,
+	// shown in the status line until the next key or that check finishing.
+	checkWait string
 
 	// allNames is every detected backend, ignored or not, for the
 	// manage-backends screen. manageCursor indexes into it.
@@ -166,24 +181,29 @@ type Model struct {
 	// brewAskReturn is the state stateBrewAsk falls back to on cancel.
 	brewAskReturn state
 
-	// One table per backend owns that panel's cursor + scroll. Pointers, so
-	// all value-copies of Model share table state.
-	tables map[string]*table.Model
+	// One table per backend owns that panel's cursor, paired with its scroll
+	// offset. Maps/pointers so value-copies of Model share state.
+	tables       map[string]*table.Model
+	tableOffsets map[string]int
 
 	// Reviewing / ConfirmInstall
 	// plans holds the resolved Plan per backend for the current confirm screen,
 	// reused as Apply's input so each backend is planned once. planning is true
-	// while resolvePlansCmd is in flight.
-	plans    map[string]core.Plan
-	planning bool
+	// while resolvePlansCmd is in flight; planSeq invalidates stale responses
+	// and planCancel aborts the in-flight resolution on cancel.
+	plans      map[string]core.Plan
+	planning   bool
+	planSeq    int
+	planCancel context.CancelFunc
 	// planCache memoizes single-package plans by Update.ID() so re-opening an
 	// install-one modal skips the brew dry-run. Cleared on restartChecks so
 	// versions can't go stale.
 	planCache map[string]core.Plan
 
 	// Applying
-	applyCh  <-chan core.ProgressEvent
-	progress map[string]*srcState
+	applyCh    <-chan core.ProgressEvent
+	cancelling bool // Ctrl+C pressed during Apply; waiting briefly for cleanup
+	progress   map[string]*srcState
 	// applying is the exact selection handed to this apply run, read instead
 	// of m.selected so a single-package install shows only that package.
 	applying map[string][]core.Update
@@ -196,17 +216,17 @@ type Model struct {
 	logFailuresOnly bool
 
 	// Flags from the CLI.
-	autoYes bool // -y
-	demo    bool // --demo
-	dryRun  bool // --dry-run
-	version string
+	autoYes          bool // -y
+	autoApplyPending bool // one-shot -y trigger for the initial startup check
+	demo             bool // --demo
+	dryRun           bool // --dry-run
+	version          string
 
 	// updateVer is the launch-time release check result; nil until it returns.
 	updateVer *versionResult
 
-	tick     int  // 30fps counter driving the gradient border phase
-	ticking  bool // gradient tick loop is running
-	spinning bool // spinner tick loop is running
+	tick    int  // unified animation counter driving borders, spinner, and bars
+	ticking bool // animation tick loop is running
 }
 
 // Options carries the CLI flags that shape a run.
@@ -224,36 +244,46 @@ type Options struct {
 // New builds the initial model. ctx is cancelled when the user quits, which
 // aborts any in-flight backend work.
 func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
-	sp := spinner.New(spinner.WithSpinner(spinner.Spinner{
-		Frames: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
-		FPS:    time.Second / 10,
-	}))
-
 	return Model{
-		ctx:       ctx,
-		cancel:    cancel,
-		state:     stateDiscovering,
-		keys:      defaultKeys(),
-		spinner:   sp,
-		byName:    map[string]core.Backend{},
-		errs:      map[string]string{},
-		checking:  map[string]bool{},
-		selected:  map[string]bool{},
-		progress:  map[string]*srcState{},
-		tables:    map[string]*table.Model{},
-		planCache: map[string]core.Plan{},
-		autoYes:   opts.AutoYes,
-		demo:      opts.Demo,
-		dryRun:    opts.DryRun,
-		version:   opts.Version,
-		cfg:       opts.Config,
-		ticking:   true, // Init starts both tick loops
-		spinning:  true,
+		ctx:              ctx,
+		cancel:           cancel,
+		state:            stateDiscovering,
+		keys:             defaultKeys(),
+		byName:           map[string]core.Backend{},
+		errs:             map[string]string{},
+		checking:         map[string]bool{},
+		checkGen:         map[string]int{},
+		selected:         map[string]bool{},
+		progress:         map[string]*srcState{},
+		tables:           map[string]*table.Model{},
+		tableOffsets:     map[string]int{},
+		planCache:        map[string]core.Plan{},
+		autoYes:          opts.AutoYes,
+		autoApplyPending: opts.AutoYes,
+		demo:             opts.Demo,
+		dryRun:           opts.DryRun,
+		version:          opts.Version,
+		cfg:              opts.Config,
+		ticking:          true, // Init starts the tick loop
 	}
 }
 
+var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// spin returns the current braille spinner frame, derived from the unified
+// animation clock so spinners never trigger extra off-beat redraws.
+func (m Model) spin() string {
+	return spinnerFrames[m.tick%len(spinnerFrames)]
+}
+
+// borderPhase returns the gradient border sweep position (in palette loops),
+// scaled so the rotation speed stays constant regardless of animFPS.
+func (m Model) borderPhase() float64 {
+	return float64(m.tick) * (0.9 / animFPS)
+}
+
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd(), m.spinner.Tick)
+	return tea.Batch(availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd())
 }
 
 // animating reports whether anything on screen needs the spinner/gradient
@@ -282,21 +312,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ticking = false
 		return m, nil
 
-	case spinner.TickMsg:
-		if !m.animating() {
-			m.spinning = false
-			return m, nil
-		}
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		return m, cmd
-
 	case availableMsg:
 		return m.onAvailable(msg)
 
 	case checkStreamMsg:
-		m.checkCh = msg.ch
-		return m, waitForCheck(m.checkCh)
+		return m, waitForCheck(msg.ch)
 
 	case checkedMsg:
 		return m.onChecked(msg)
@@ -313,7 +333,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitForEvent(m.applyCh)
 
 	case applyDoneMsg:
+		if m.cancelling {
+			return m, tea.Quit
+		}
 		m.state = stateDone
+		return m, nil
+
+	case cancelTimeoutMsg:
+		if m.cancelling {
+			return m, tea.Quit
+		}
 		return m, nil
 
 	case plansResolvedMsg:
@@ -331,15 +360,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // If the user already committed to apply (-y, or Apply pressed before planning
 // finished), it launches the apply now.
 func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
+	if msg.seq != m.planSeq {
+		return m, nil
+	}
+	if m.planCancel != nil {
+		m.planCancel()
+		m.planCancel = nil
+	}
 	m.plans = msg.plans
 	m.planning = false
 	m.stampBrewConsent()
 	m.applying = map[string][]core.Update{}
 	for name, p := range m.plans {
 		m.applying[name] = p.Selected
-		// Cache single-package plans so re-opening that install-one modal skips
-		// the brew dry-run.
-		if len(p.Selected) == 1 {
+		// Cache successful single-package plans so re-opening that install-one
+		// modal skips the brew dry-run, without caching transient Plan errors.
+		if len(p.Selected) == 1 && !msg.planErrs[name] {
 			m.planCache[p.Selected[0].ID()] = p
 		}
 	}
@@ -430,6 +466,13 @@ func (m *Model) seedApplyProgress() {
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.Cancel) {
 		m.cancel()
+		// During an active apply, wait briefly for backends to kill process
+		// groups / cancel D-Bus transactions before exiting. A second Ctrl+C
+		// quits immediately.
+		if m.state == stateApplying && m.applyCh != nil && !m.cancelling {
+			m.cancelling = true
+			return m, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} })
+		}
 		return m, tea.Quit
 	}
 
@@ -504,6 +547,7 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	for _, name := range m.discovered {
 		if b := m.byName[name]; b != nil {
 			backends = append(backends, b)
+			m.bumpCheckGen(name)
 			m.checking[name] = true
 		}
 	}
@@ -513,62 +557,66 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 	m.errs = map[string]string{}
 	m.progress = map[string]*srcState{}
 	m.applying = nil
+	m.cancelPlanning()
 	m.plans = nil
-	m.planning = false
 	m.planCache = map[string]core.Plan{}
 	m.applyCh = nil
 	m.focus = 0
 	m.globalLog = nil
 	m.logScroll = 0
 	m.tables = map[string]*table.Model{}
+	m.tableOffsets = map[string]int{}
 	m.syncAllPanels()
 
 	m.state = stateSelecting
 	if len(backends) == 0 {
 		return m, nil
 	}
-	return m, tea.Batch(startCheckCmd(m.ctx, backends), m.ensureTick())
+	return m, tea.Batch(startRescanCmd(m.ctx, backends, m.checkGen), m.ensureTick())
 }
 
 // returnToUpdates is the fast return from the Done screen: it reuses cached
 // rows instead of re-running Check, pruning only cleanly applied packages so
-// failures can be retried.
+// failures can be retried. Dry runs never mutated the system, so nothing is
+// pruned.
 func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 	// A backend-wide failure (st.failed) means nothing ran, so keep all its
 	// items; otherwise keep only the items that individually errored.
-	remove := map[string]bool{}
-	for name, ups := range m.applying {
-		st := m.progress[name]
-		if st == nil || !st.finished || st.failed {
-			continue
-		}
-		for _, u := range ups {
-			if st.failedItems[u.Name] {
+	if !m.dryRun {
+		remove := map[string]bool{}
+		for name, ups := range m.applying {
+			st := m.progress[name]
+			if st == nil || !st.finished || st.failed {
 				continue
 			}
-			remove[u.ID()] = true
+			for _, u := range ups {
+				if st.failedItems[u.Name] {
+					continue
+				}
+				remove[u.ID()] = true
+			}
 		}
-	}
 
-	if len(remove) > 0 {
-		kept := m.rows[:0:0]
-		for _, r := range m.rows {
-			id := r.update.ID()
-			if remove[id] {
-				delete(m.selected, id)
-				delete(m.planCache, id)
-				continue
+		if len(remove) > 0 {
+			kept := m.rows[:0:0]
+			for _, r := range m.rows {
+				id := r.update.ID()
+				if remove[id] {
+					delete(m.selected, id)
+					delete(m.planCache, id)
+					continue
+				}
+				kept = append(kept, r)
 			}
-			kept = append(kept, r)
+			m.rows = kept
 		}
-		m.rows = kept
 	}
 
 	// Reset only per-apply-run state; keep discovery and the surviving selection.
 	m.progress = map[string]*srcState{}
 	m.applying = nil
+	m.cancelPlanning()
 	m.plans = nil
-	m.planning = false
 	m.applyCh = nil
 	m.installTarget = nil
 	m.globalLog = nil
@@ -576,6 +624,7 @@ func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 
 	// Fresh tables so cursors can't dangle past the now-shorter row slices.
 	m.tables = map[string]*table.Model{}
+	m.tableOffsets = map[string]int{}
 	m.focus = 0
 	m.syncAllPanels()
 
@@ -584,6 +633,7 @@ func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	m.checkWait = ""
 	switch {
 	case key.Matches(msg, m.keys.Quit):
 		m.cancel()
@@ -645,10 +695,17 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.dryRun = !m.dryRun
 	case key.Matches(msg, m.keys.Review):
 		if m.anySelected() {
+			sel := m.selectionByBackend()
+			if m.blockOnChecking(sel) {
+				return m, nil
+			}
 			m.state = stateReviewing
-			return m.startPlanning(m.selectionByBackend())
+			return m.startPlanning(sel)
 		}
 	case key.Matches(msg, m.keys.InstallPanel):
+		if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
+			return m, nil
+		}
 		// N, then a, then Enter in one keystroke.
 		m.setAll(false)
 		m.setAllInSource(m.focusedSource(), true)
@@ -658,6 +715,9 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Matches(msg, m.keys.Install):
 		if r, ok := m.currentRow(); ok {
+			if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
+				return m, nil
+			}
 			rr := r
 			m.installTarget = &rr
 			m.state = stateConfirmInstall
@@ -671,17 +731,44 @@ func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// blockOnChecking reports whether any backend in sel is still checking, so a
+// plan is never built from a progressive check's partial rows (no sizes or
+// installed versions yet). Records the first such backend in m.checkWait.
+func (m *Model) blockOnChecking(sel map[string][]core.Update) bool {
+	for _, name := range m.panels() {
+		if _, ok := sel[name]; ok && m.checking[name] {
+			m.checkWait = name
+			return true
+		}
+	}
+	return false
+}
+
+// cancelPlanning invalidates any in-flight resolvePlansCmd and cancels its
+// context so stale responses are dropped when the user leaves a modal or starts
+// a new plan.
+func (m *Model) cancelPlanning() {
+	m.planSeq++
+	m.planning = false
+	if m.planCancel != nil {
+		m.planCancel()
+		m.planCancel = nil
+	}
+}
+
 // startPlanning resolves the Plan for sel: instantly when fully cached,
 // otherwise in the background until plansResolvedMsg lands.
 func (m Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd) {
+	m.cancelPlanning()
 	if plans, ok := m.cachedPlans(sel); ok {
 		m.plans = plans
-		m.planning = false
 		return m, nil
 	}
 	m.plans = nil
 	m.planning = true
-	return m, tea.Batch(resolvePlansCmd(m.ctx, sel, m.byName), m.ensureTick())
+	planCtx, cancel := context.WithCancel(m.ctx)
+	m.planCancel = cancel
+	return m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, sel, m.byName), m.ensureTick())
 }
 
 // cachedPlans returns cached Plans for sel, succeeding only when every
@@ -726,6 +813,8 @@ func (m *Model) setFocus(i int) {
 func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
+		m.cancelPlanning()
+		m.plans = nil
 		m.state = stateSelecting
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
@@ -742,6 +831,8 @@ func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
+		m.cancelPlanning()
+		m.plans = nil
 		m.state = stateSelecting
 		m.installTarget = nil
 	case key.Matches(msg, m.keys.DryRun):
@@ -802,20 +893,15 @@ func (m Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ensureTick restarts the animation loops, which halt themselves when idle.
-// Call on re-entering an animating state. The per-loop guards prevent stacking
-// two loops (double-speed animation).
+// ensureTick restarts the animation loop, which halts itself when idle. Call
+// on re-entering an animating state. The guard prevents stacking two loops
+// (double-speed animation).
 func (m *Model) ensureTick() tea.Cmd {
-	var cmds []tea.Cmd
-	if !m.ticking {
-		m.ticking = true
-		cmds = append(cmds, tickCmd())
+	if m.ticking {
+		return nil
 	}
-	if !m.spinning {
-		m.spinning = true
-		cmds = append(cmds, m.spinner.Tick)
-	}
-	return tea.Batch(cmds...)
+	m.ticking = true
+	return tickCmd()
 }
 
 // onAvailable shows every detected backend's panel right away, then starts the
@@ -838,7 +924,27 @@ func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 	if len(toCheck) == 0 {
 		return *m, nil
 	}
-	return *m, tea.Batch(startCheckCmd(m.ctx, toCheck), m.ensureTick())
+	return *m, tea.Batch(startCheckCmd(m.ctx, toCheck, m.checkGen), m.ensureTick())
+}
+
+func (m *Model) bumpCheckGen(name string) {
+	if m.checkGen == nil {
+		m.checkGen = map[string]int{}
+	}
+	m.checkGen[name]++
+}
+
+func (m *Model) dropSourceRows(name string) {
+	kept := m.rows[:0:0]
+	for _, r := range m.rows {
+		if r.source == name {
+			delete(m.selected, r.update.ID())
+			delete(m.planCache, r.update.ID())
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.rows = kept
 }
 
 // toggleIgnored flips whether name is ignored, persists it (except in --demo),
@@ -854,13 +960,15 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 
 	if m.cfg.IsIgnored(name) {
 		delete(m.cfg.IgnoredBackends, name)
+		delete(m.errs, name)
 		if !slices.Contains(m.discovered, name) {
 			m.discovered = append(m.discovered, name)
 		}
 		cmds := []tea.Cmd{m.ensureTick()}
 		if b, ok := m.byName[name]; ok {
+			m.bumpCheckGen(name)
 			m.checking[name] = true
-			cmds = append(cmds, startCheckCmd(m.ctx, []core.Backend{b}))
+			cmds = append(cmds, startCheckCmd(m.ctx, []core.Backend{b}, m.checkGen))
 		}
 		if !m.demo {
 			cmds = append(cmds, saveConfigCmd(m.cfg))
@@ -870,19 +978,12 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 	}
 
 	m.cfg.IgnoredBackends[name] = true
+	m.bumpCheckGen(name)
 	m.discovered = slices.DeleteFunc(m.discovered, func(s string) bool { return s == name })
 	delete(m.checking, name)
+	delete(m.errs, name)
 	delete(m.progress, name)
-	kept := m.rows[:0:0]
-	for _, r := range m.rows {
-		if r.source == name {
-			delete(m.selected, r.update.ID())
-			delete(m.planCache, r.update.ID())
-			continue
-		}
-		kept = append(kept, r)
-	}
-	m.rows = kept
+	m.dropSourceRows(name)
 	m.syncAllPanels()
 	if m.demo {
 		return nil
@@ -890,33 +991,68 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 	return saveConfigCmd(m.cfg)
 }
 
-// onChecked folds one backend's Check result in as it arrives.
+// onChecked folds one backend's Check result (or progressive snapshot) in as it
+// arrives, preserving any checkboxes the user already toggled during
+// progressive enrichment.
 func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	r := msg.result
 	name := r.Backend.Name()
-	delete(m.checking, name)
+	if msg.gen != m.checkGen[name] || m.cfg.IsIgnored(name) {
+		return *m, waitForCheck(msg.ch)
+	}
+	if !msg.partial {
+		delete(m.checking, name)
+		if m.checkWait == name {
+			m.checkWait = ""
+		}
+	}
+	priorSel := map[string]bool{}
+	for _, row := range m.rows {
+		if row.source == name {
+			id := row.update.ID()
+			if v, ok := m.selected[id]; ok {
+				priorSel[id] = v
+			}
+		}
+	}
+	m.dropSourceRows(name)
 	if r.Err != nil {
 		m.errs[name] = r.Err.Error()
 	} else {
+		delete(m.errs, name)
 		for _, u := range r.Updates {
 			m.rows = append(m.rows, row{source: name, update: u})
-			// Default: everything selectable is selected; pinned stays off.
-			m.selected[u.ID()] = !u.Pinned
+			id := u.ID()
+			if prev, ok := priorSel[id]; ok {
+				m.selected[id] = prev
+			} else {
+				// Default: everything selectable is selected; pinned stays off.
+				m.selected[id] = !u.Pinned
+			}
 		}
 	}
 	m.syncAllPanels()
-	return *m, waitForCheck(m.checkCh)
+	return *m, waitForCheck(msg.ch)
 }
 
-// onCheckDone fires once every backend has reported; -y applies from here.
+// onCheckDone fires once a check stream closes; -y auto-applies once after
+// the initial startup checks finish.
 func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
-	m.checkCh = nil
-	if m.autoYes && m.anySelected() {
-		// Park in Applying so the spinner shows while plans resolve;
-		// onPlansResolved launches the apply.
-		m.planning = true
-		m.state = stateApplying
-		return *m, tea.Batch(resolvePlansCmd(m.ctx, m.selectionByBackend(), m.byName), m.ensureTick())
+	if len(m.checking) > 0 {
+		return *m, nil
+	}
+	if m.autoApplyPending {
+		m.autoApplyPending = false
+		if m.state == stateSelecting && m.anySelected() {
+			// Park in Applying so the spinner shows while plans resolve;
+			// onPlansResolved launches the apply.
+			m.cancelPlanning()
+			m.planning = true
+			m.state = stateApplying
+			planCtx, cancel := context.WithCancel(m.ctx)
+			m.planCancel = cancel
+			return *m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName), m.ensureTick())
+		}
 	}
 	return *m, nil
 }
@@ -1048,9 +1184,15 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 			st.doneItems[ev.Item] = true
 		}
 	case core.EventOverall:
-		st.overall = clamp01(ev.Fraction)
-		st.hasOverall = true
-		st.remaining = ev.Remaining
+		if ev.Fraction < 0 {
+			st.indeterminate = true
+			st.remaining = 0
+		} else {
+			st.indeterminate = false
+			st.overall = clamp01(ev.Fraction)
+			st.hasOverall = true
+			st.remaining = ev.Remaining
+		}
 	case core.EventError:
 		// An item error marks just that row failed (the backend keeps going); a
 		// backend-wide error (no item, e.g. npm's root-owned-prefix bail) fails
@@ -1069,12 +1211,16 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 	case core.EventStatus:
 		// Deliberately touches nothing else, so it can't disturb per-package
 		// state.
-		st.status = ev.Phase
+		if ev.Phase != st.status {
+			st.status = ev.Phase
+			st.statusSince = time.Now()
+		}
 	case core.EventPrompt:
 		st.appendLog("⏸ " + ev.Text)
 		m.appendGlobalLog(ev.Source, "⏸ "+ev.Text, false)
 	case core.EventDone:
 		st.finished = true
+		st.indeterminate = false
 		st.phase = "Done"
 		if st.finishedAt.IsZero() {
 			st.finishedAt = time.Now()
@@ -1101,17 +1247,25 @@ func indexOfPkg(pkgs []core.Update, name string) int {
 	return -1
 }
 
-// appendGlobalLog records one activity-log line, keeping a bounded tail. When
-// scrolled up, the offset grows so the view stays put — but only for lines the
-// current filter shows, or the view would shift under an invisible line.
+// appendGlobalLog records one activity-log line (splitting multi-line messages
+// so embedded newlines can't break the log panel's height), keeping a bounded
+// tail. When scrolled up, the offset grows so the view stays put — but only for
+// lines the current filter shows, or the view would shift under an invisible
+// line.
 func (m *Model) appendGlobalLog(source, text string, isError bool) {
 	const max = 1000
-	m.globalLog = append(m.globalLog, logEntry{source: source, text: text, isError: isError})
+	for _, line := range strings.Split(strings.TrimRight(text, "\r\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		m.globalLog = append(m.globalLog, logEntry{source: source, text: line, isError: isError})
+		if m.logScroll > 0 && (!m.logFailuresOnly || isError) {
+			m.logScroll++
+		}
+	}
 	if len(m.globalLog) > max {
 		m.globalLog = m.globalLog[len(m.globalLog)-max:]
-	}
-	if m.logScroll > 0 && (!m.logFailuresOnly || isError) {
-		m.logScroll++
 	}
 }
 

@@ -2,7 +2,7 @@
 
 Spruce up your system! 🌲 Keeping everything up to date shouldn't mean juggling five different package managers and squinting at five different progress spinners.
 
-`spruce` is a pretty TUI front-end over the package-upgrade workflows that already exist on your system. It does **not** reimplement any package manager — each backend drives the real tool (PackageKit/D-Bus, `brew`, `flatpak`, snapd, `go`, `npm`) and streams structured progress back to the UI. One screen, every update.
+`spruce` is a pretty TUI front-end over the package-upgrade workflows that already exist on your system. It does **not** reimplement any package manager — each backend drives the real tool (PackageKit/D-Bus, `brew`, `flatpak`, snapd, `go`, `npm`, `pipx`, `uv`) and streams structured progress back to the UI. One screen, every update.
 
 ![spruce demo](./assets/demo.gif)
 
@@ -62,8 +62,10 @@ Each is discovered at runtime; only the ones present on the machine appear.
 | **brew** | `brew outdated --json=v2` for the list; `brew upgrade` under a PTY for progress |
 | **flatpak** | per-remote `flatpak remote-ls --updates`; `flatpak update -y` to apply |
 | **snap** | snapd REST API over `/run/snapd.socket`; polls the change for progress |
-| **go** | binaries installed via `go install`; reads each one's build info in `$GOBIN`/`$GOPATH/bin`, resolves `@latest` via the module proxy, upgrades with `go install <pkg>@latest` |
+| **go** | binaries installed via `go install`; reads embedded build info in `$GOBIN`/`$GOPATH/bin`, resolves `@latest` via `go list -m`, upgrades with `go install <pkg>@latest` |
 | **npm** | globally installed CLI packages only (`npm outdated -g --json`); `npm install -g <pkg>@latest` under a PTY to apply |
+| **pipx** | Python CLI tools (`pipx list --json` checked against PyPI); `pipx upgrade <pkg>` under a PTY to apply |
+| **uv** | Python CLI tools (`uv tool list` checked against PyPI); `uv tool upgrade <pkg>` under a PTY to apply |
 
 AppImage is intentionally out of scope (no central registry to query).
 
@@ -80,7 +82,6 @@ Two notes on the language-manager backends:
 
 ### Next Up
 
-- pipx
 - gem
 - ...?
 
@@ -90,17 +91,16 @@ Two notes on the language-manager backends:
 main.go                     entrypoint
 cmd/           single fang/cobra command: root → TUI; -y applies immediately
 internal/
-  core/        the only thing the TUI depends on: Update, Plan, ProgressEvent, Backend
-  backend/     one file per manager + registry (runtime discovery, concurrent CheckAll)
-  ptyrun/      PTY streaming helper for CLI-wrapped backends (brew, flatpak, go, npm)
-  tui/         Bubble Tea v2 model/view: Discovering → Selecting → Reviewing → Applying → Done
-  config/      persisted user preferences (currently just brew ask-mode consent)
+  core/        the only thing the TUI depends on: Update, Plan, ProgressEvent, Backend, ProgressiveChecker, Refresher
+  backend/     one file per manager + registry (runtime discovery)
+  ptyrun/      PTY streaming helper for CLI-wrapped backends (brew, flatpak, go, npm, pipx, uv)
+  tui/         Bubble Tea v2 model/view/layout/modals: Discovering → Selecting → Reviewing → Applying → Done
+  config/      persisted user preferences (brew ask-mode consent, ignored backends)
   version/     checks GitHub for a newer release, surfaced in the TUI header
 ```
 
 Command handling uses [`charmbracelet/fang`](https://github.com/charmbracelet/fang)
-over cobra, which supplies the styled help/error/version output and shell
-completions for free.
+over cobra, which supplies the styled help/error/version output for free.
 
 The flow: check all backends → select in the TUI → resolve a `Plan` → review/confirm
 (the single gate before anything mutates) → run each backend non-interactively,
@@ -110,6 +110,6 @@ Built with Go + the Charm **v2** stack (`charm.land/bubbletea/v2`, `charm.land/l
 
 ## Status
 
-Read-only `Check` paths are verified live for system (PackageKit/D-Bus), brew,
-and flatpak. The `Apply` paths are implemented but should be exercised against a
-real upgrade (they mutate the system / trigger polkit) before relying on them.
+All backends implement read-only `Check`/`Plan` and live `Apply`. Pass
+`--dry-run` to preview what would run without mutating your system, or `--demo`
+to explore the UI with fake backends.

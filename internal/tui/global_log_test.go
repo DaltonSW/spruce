@@ -223,3 +223,26 @@ func TestActivityLogTilesIntoShortColumn(t *testing.T) {
 		}
 	}
 }
+
+// Multi-line errors (e.g. PackageKit listing untrusted packages) must split
+// into separate log entries so embedded newlines can't break the log panel.
+func TestGlobalLogSplitsMultilineErrors(t *testing.T) {
+	m := New(context.TODO(), func() {}, Options{})
+	m.applyEvent(core.ProgressEvent{
+		Kind:   core.EventError,
+		Source: "system",
+		Text:   "The following packages cannot be authenticated:\nfoo-1.0\nbar-2.0\n",
+	})
+
+	if got, want := len(m.globalLog), 3; got != want {
+		t.Fatalf("globalLog len = %d, want %d: %+v", got, want, m.globalLog)
+	}
+	for i, e := range m.globalLog {
+		if !e.isError {
+			t.Errorf("entry %d not marked isError: %+v", i, e)
+		}
+		if strings.Contains(e.text, "\n") {
+			t.Errorf("entry %d still contains newline: %q", i, e.text)
+		}
+	}
+}

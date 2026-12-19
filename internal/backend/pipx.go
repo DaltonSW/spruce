@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -117,9 +118,75 @@ func (Pipx) Check(ctx context.Context) ([]core.Update, error) {
 // pypiHTTPClient caps latency so one slow/unreachable package can't stall Check.
 var pypiHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
+const (
+	pypiCacheTTL     = 30 * time.Second
+	pypiMaxBodyBytes = 16 << 20
+)
+
+type pypiCacheEntry struct {
+	version string
+	fetched time.Time
+}
+
+type pypiCall struct {
+	done    chan struct{}
+	version string
+}
+
+var (
+	pypiMu       sync.Mutex
+	pypiCache    = map[string]pypiCacheEntry{}
+	pypiInflight = map[string]*pypiCall{}
+)
+
+// pypiCanonicalName normalizes a Python package name per PEP 503 so pipx and
+// uv share cache and in-flight entries regardless of casing or separators.
+func pypiCanonicalName(name string) string {
+	name = strings.ToLower(name)
+	name = strings.ReplaceAll(name, "_", "-")
+	name = strings.ReplaceAll(name, ".", "-")
+	return name
+}
+
 // pypiLatestVersion resolves a package's newest release via PyPI's JSON API,
-// or "" on any failure.
+// deduplicating concurrent lookups across pipx and uv and caching results
+// briefly. Returns "" on any failure.
 func pypiLatestVersion(ctx context.Context, name string) string {
+	key := pypiCanonicalName(name)
+	now := time.Now()
+
+	pypiMu.Lock()
+	if ent, ok := pypiCache[key]; ok && now.Sub(ent.fetched) < pypiCacheTTL {
+		pypiMu.Unlock()
+		return ent.version
+	}
+	if call, ok := pypiInflight[key]; ok {
+		pypiMu.Unlock()
+		select {
+		case <-call.done:
+			return call.version
+		case <-ctx.Done():
+			return ""
+		}
+	}
+	call := &pypiCall{done: make(chan struct{})}
+	pypiInflight[key] = call
+	pypiMu.Unlock()
+
+	ver := fetchPyPILatestVersion(ctx, name)
+
+	pypiMu.Lock()
+	call.version = ver
+	if ver != "" {
+		pypiCache[key] = pypiCacheEntry{version: ver, fetched: time.Now()}
+	}
+	delete(pypiInflight, key)
+	close(call.done)
+	pypiMu.Unlock()
+	return ver
+}
+
+func fetchPyPILatestVersion(ctx context.Context, name string) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"https://pypi.org/pypi/"+url.PathEscape(name)+"/json", nil)
 	if err != nil {
@@ -129,7 +196,7 @@ func pypiLatestVersion(ctx context.Context, name string) string {
 	if err != nil {
 		return ""
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
@@ -139,7 +206,7 @@ func pypiLatestVersion(ctx context.Context, name string) string {
 			Version string `json:"version"`
 		} `json:"info"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, pypiMaxBodyBytes)).Decode(&body); err != nil {
 		return ""
 	}
 	return body.Info.Version
@@ -178,12 +245,15 @@ func (p Pipx) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEv
 		}
 
 		for _, u := range plan.Selected {
+			if ctx.Err() != nil {
+				break
+			}
 			if u.Pinned {
 				continue // never touch pinned packages; pipx would refuse anyway
 			}
 			p.runUpgrade(ctx, events, u)
 		}
-		events <- core.ProgressEvent{Kind: core.EventDone, Source: "pipx", OK: true}
+		events <- core.ProgressEvent{Kind: core.EventDone, Source: "pipx", OK: ctx.Err() == nil}
 	}()
 
 	return events, nil
@@ -203,33 +273,5 @@ func (Pipx) runUpgrade(ctx context.Context, events chan<- core.ProgressEvent, u 
 	events <- core.ProgressEvent{Kind: core.EventPhase, Source: "pipx", Item: u.Name, Phase: "Upgrading"}
 
 	argv := []string{"pipx", "upgrade", u.Name}
-	chunks, done := ptyrun.Stream(ctx, argv, ptyrun.Options{Env: pipxEnv()})
-
-	var carry string
-	emit := func(line string) {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			return
-		}
-		events <- core.ProgressEvent{Kind: core.EventLog, Source: "pipx", Item: u.Name, Text: line}
-	}
-
-	for ch := range chunks {
-		carry += stripCursorVisibility(ch.Data)
-		for {
-			i := strings.IndexByte(carry, '\n')
-			if i < 0 {
-				break
-			}
-			emit(carry[:i])
-			carry = carry[i+1:]
-		}
-	}
-	emit(carry)
-
-	if err := <-done; err != nil {
-		events <- core.ProgressEvent{Kind: core.EventError, Source: "pipx", Item: u.Name, Text: err.Error()}
-		return
-	}
-	events <- core.ProgressEvent{Kind: core.EventItemDone, Source: "pipx", Item: u.Name, OK: true}
+	streamItem(ctx, events, "pipx", u.Name, argv, ptyrun.Options{Env: pipxEnv()}, stripCursorVisibility, nil)
 }
