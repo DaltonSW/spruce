@@ -39,6 +39,10 @@ type pkApply struct {
 	remaining  time.Duration
 	lastStatus uint64
 
+	// installStarted is set by the first package install, unlike stage, which
+	// already reads StageInstall during pre-install checks.
+	installStarted bool
+
 	// Optional hook process watcher, active only during PK_STATUS_ENUM_RUN_HOOK.
 	hookCtx    context.Context
 	pkPID      int
@@ -142,6 +146,7 @@ func (a *pkApply) pkg(info uint64, n string) {
 			a.finish(a.installing)
 		}
 		a.installing = n
+		a.installStarted = true
 		a.stage = core.StageInstall
 		a.send(core.ProgressEvent{Kind: core.EventPhase, Item: n, Phase: pkInfoLabel(info), Stage: core.StageInstall})
 	case pkInfoFinished:
@@ -216,6 +221,63 @@ func (a *pkApply) props(props map[string]dbus.Variant) {
 			}
 		}
 	}
+}
+
+const (
+	pkVerifyTimeout  = 20 * time.Second
+	pkVerifyInterval = 2 * time.Second
+)
+
+// pkVerifyInstalled reports whether every selected package is installed at its
+// target version. A kernel update can start akmods, whose own dnf run holds the
+// lock just as PackageKit wraps up, failing a transaction that already
+// committed. Lookups are retried until timeout since that lock can block them.
+func pkVerifyInstalled(ctx context.Context, selected []core.Update, timeout, interval time.Duration,
+	lookup func(context.Context, []string) ([]string, error),
+) bool {
+	if len(selected) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	seen := map[string]bool{}
+	var names []string
+	for _, u := range selected {
+		if !seen[u.Name] {
+			seen[u.Name] = true
+			names = append(names, u.Name)
+		}
+	}
+	for {
+		if ids, err := lookup(ctx, names); err == nil && pkAllInstalled(selected, ids) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(interval):
+		}
+	}
+}
+
+// pkAllInstalled matches on name, version and arch; the package_id's data field
+// differs between available and installed packages.
+func pkAllInstalled(selected []core.Update, installedIDs []string) bool {
+	key := func(id string) string {
+		_, v := parsePackageID(id)
+		return pkgKey(id) + ";" + v
+	}
+	have := make(map[string]bool, len(installedIDs))
+	for _, id := range installedIDs {
+		have[key(id)] = true
+	}
+	for _, u := range selected {
+		if !have[key(u.Ref)] {
+			return false
+		}
+	}
+	return true
 }
 
 // pkStatusShouldLog picks the major transaction milestones worth recording in

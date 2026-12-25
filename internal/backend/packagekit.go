@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,8 @@ const (
 	pkExitNeedUntrusted = 8
 )
 
+var pkLockErrorText = regexp.MustCompile(`(?i)\b(obtain|acquir|get|tak)\w*\b.*\block\b`)
+
 // pkError carries both PackageKit's structured PkErrorEnum and its detail text
 // so callers can classify errors (e.g. stale-cache download failures) and never
 // surface an empty error string.
@@ -111,6 +114,19 @@ func pkIsDownloadError(err error) bool {
 	return strings.Contains(lower, "failed to download packages") ||
 		strings.Contains(lower, "cannot download") ||
 		strings.Contains(lower, "all mirrors were tried")
+}
+
+// pkIsLockError matches on text as well as code because dnf5 surfaces some lock
+// failures under generic error codes.
+func pkIsLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pke *pkError
+	if errors.As(err, &pke) && pke.code == pkErrorCannotGetLock {
+		return true
+	}
+	return pkLockErrorText.MatchString(err.Error())
 }
 
 func formatPkApplyError(err error) string {
@@ -446,25 +462,37 @@ func parseDetails(body []any) (id string, size int64, ok bool) {
 // keyed by name;arch so multilib packages (same name, different arch) don't
 // clobber each other. Returns nil on any error.
 func resolveInstalled(ctx context.Context, conn *dbus.Conn, names []string) map[string]string {
-	tpath, err := createTransaction(ctx, conn)
+	ids, err := resolveInstalledIDs(ctx, conn, names)
 	if err != nil {
 		return nil
 	}
 	versions := map[string]string{}
+	for _, id := range ids {
+		_, v := parsePackageID(id)
+		versions[pkgKey(id)] = v
+	}
+	return versions
+}
+
+// resolveInstalledIDs returns the package_id of every installed version of the
+// given names; install-only packages such as kernels can have several.
+func resolveInstalledIDs(ctx context.Context, conn *dbus.Conn, names []string) ([]string, error) {
+	tpath, err := createTransaction(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
 	err = runTransaction(ctx, conn, tpath,
 		pkTxIface+".Resolve", []any{pkFilterInstalled, names},
 		func(name string, body []any) {
 			if name != "Package" || len(body) < 2 {
 				return
 			}
-			id, _ := body[1].(string)
-			_, v := parsePackageID(id)
-			versions[pkgKey(id)] = v
+			if id, _ := body[1].(string); id != "" {
+				ids = append(ids, id)
+			}
 		})
-	if err != nil {
-		return nil
-	}
-	return versions
+	return ids, err
 }
 
 func (p PackageKit) Plan(ctx context.Context, selected []core.Update) (core.Plan, error) {
@@ -526,6 +554,21 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 		err = runTransaction(ctx, conn, tpath,
 			pkTxIface+".UpdatePackages", []any{pkFlagOnlyTrusted, ids}, track.signal)
 		track.stopHooks()
+		if track.installStarted && pkIsLockError(err) {
+			track.send(core.ProgressEvent{Kind: core.EventStatus, Phase: "verifying installed packages…"})
+			if pkVerifyInstalled(ctx, plan.Selected, pkVerifyTimeout, pkVerifyInterval,
+				func(ctx context.Context, names []string) ([]string, error) {
+					return resolveInstalledIDs(ctx, conn, names)
+				}) {
+				track.send(core.ProgressEvent{Kind: core.EventLog,
+					Text: "PackageKit reported a lock error after installing (" + err.Error() +
+						"), but every selected package is at its new version"})
+				for _, u := range plan.Selected {
+					track.finish(u.Name)
+				}
+				err = nil
+			}
+		}
 		if err != nil {
 			if pkIsDownloadError(err) {
 				pkMarkNeedsRefresh()
