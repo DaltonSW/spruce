@@ -4,7 +4,9 @@ project_name: spruce
 
 before:
   hooks:
-    - go mod tidy
+    # Fail rather than silently rewrite go.mod/go.sum mid-release.
+    - go mod tidy -diff
+    - go test ./...
 
 builds:
   - id: spruce
@@ -26,6 +28,15 @@ builds:
 homebrew_casks:
   - name: spruce
     homepage: "https://dalton.dog/spruce"
+    description: "Pretty TUI front-end for upgrading packages across your system's package managers"
+
+    # Binaries are unsigned; strip Gatekeeper's quarantine flag so macOS runs them.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/spruce"]
+          end
 
     commit_author:
       name: DaltonDogBot
@@ -35,7 +46,8 @@ homebrew_casks:
       owner: DaltonSW
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.GITHUB_TOKEN }}"
+      # Actions' built-in GITHUB_TOKEN cannot push to another repo; needs a PAT.
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
 
 archives:
   - formats: [tar.gz]
