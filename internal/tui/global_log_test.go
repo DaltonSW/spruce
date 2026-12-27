@@ -64,7 +64,7 @@ func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 
 	filter := tea.KeyPressMsg{Code: 'f', Text: "f"}
 	tm, _ := m.keyLog(filter)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if !m.logFailuresOnly {
 		t.Fatalf("LogFilter should toggle logFailuresOnly on")
 	}
@@ -74,7 +74,7 @@ func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 	}
 
 	tm, _ = m.keyLog(filter)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.logFailuresOnly {
 		t.Fatalf("second LogFilter press should toggle logFailuresOnly back off")
 	}
@@ -130,33 +130,33 @@ func TestLogScrollClamping(t *testing.T) {
 	end := tea.KeyPressMsg{Code: 'G', Text: "G"}
 
 	tm, _ := m.keyLog(up)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.logScroll != 1 {
 		t.Fatalf("logScroll after one Up = %d, want 1", m.logScroll)
 	}
 
 	// Home should jump straight to the max (can't scroll past the oldest line).
 	tm, _ = m.keyLog(home)
-	m = tm.(Model)
+	m = tm.(*Model)
 	want := m.logScrollMax()
 	if m.logScroll != want {
 		t.Fatalf("logScroll after Home = %d, want %d", m.logScroll, want)
 	}
 	// One more Up must not exceed that max.
 	tm, _ = m.keyLog(up)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.logScroll != want {
 		t.Fatalf("logScroll after Up past max = %d, want clamped at %d", m.logScroll, want)
 	}
 
 	// End jumps back to 0, and Down from there must not go negative.
 	tm, _ = m.keyLog(end)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.logScroll != 0 {
 		t.Fatalf("logScroll after End = %d, want 0", m.logScroll)
 	}
 	tm, _ = m.keyLog(down)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.logScroll != 0 {
 		t.Fatalf("logScroll after Down past 0 = %d, want clamped at 0", m.logScroll)
 	}

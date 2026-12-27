@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"bloomfx.dev/bloom"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
@@ -251,7 +252,7 @@ func (m Model) headerHeight(width int) int {
 	return contentH + m.headerNoticeCount() + 2 // + border
 }
 
-func (m Model) View() tea.View {
+func (m *Model) View() tea.View {
 	var body string
 	switch m.state {
 	case stateDiscovering:
@@ -276,8 +277,9 @@ func (m Model) View() tea.View {
 		main = m.headerView() + "\n\n" + body
 	}
 
-	v := tea.NewView(main)
+	v := m.ui.View(m.width, m.height, bloom.Text(main).NoWrap())
 	v.AltScreen = true
+	v.ReportFocus = true
 	v.BackgroundColor = lipgloss.Color(background)
 	return v
 }

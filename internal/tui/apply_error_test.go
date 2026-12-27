@@ -127,7 +127,7 @@ func TestCancelDuringApplyWaitsForCleanup(t *testing.T) {
 
 	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	tm, cmd := m.handleKey(ctrlC)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if ctx.Err() == nil {
 		t.Fatal("Ctrl+C must cancel ctx")
 	}

@@ -16,7 +16,7 @@ import (
 // gridModel builds a Selecting model with a large System backend plus a few
 // small ones. Height derives from the banner (which varies by font) so panels
 // always get the same room below the header.
-func gridModel(counts map[string]int) Model {
+func gridModel(counts map[string]int) *Model {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateSelecting
 	m.width = 100
@@ -147,7 +147,7 @@ func TestStackedLayout(t *testing.T) {
 	m := gridModel(map[string]int{"system": 220, "brew": 6, "flatpak": 3, "snap": 2})
 	// Resize through Update so the help footer width is set like the real app.
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 40})
-	m = updated.(Model)
+	m = updated.(*Model)
 
 	full := m.viewSelecting()
 	lines := strings.Split(full, "\n")
@@ -182,7 +182,7 @@ func TestStackedLayout(t *testing.T) {
 	// Tab advances focus to the next panel.
 	m.setFocus(0)
 	tm2, _ := m.keySelecting(tea.KeyPressMsg{Code: tea.KeyTab})
-	m = tm2.(Model)
+	m = tm2.(*Model)
 	if m.focus != 1 {
 		t.Errorf("Tab should move focus to the next panel, got focus=%d", m.focus)
 	}
@@ -230,7 +230,7 @@ func TestStreamingDiscovery(t *testing.T) {
 
 	backends := []core.Backend{fakeBackend{"system"}, fakeBackend{"brew"}}
 	tm, _ := m.onAvailable(availableMsg{backends: backends})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if m.state != stateSelecting {
 		t.Fatalf("expected stateSelecting after availableMsg, got %v", m.state)
@@ -252,7 +252,7 @@ func TestStreamingDiscovery(t *testing.T) {
 		},
 	}
 	tm, _ = m.onChecked(checkedMsg{result: res})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if m.checking["brew"] {
 		t.Error("brew should no longer be checking")
@@ -271,13 +271,13 @@ func TestStreamingDiscovery(t *testing.T) {
 func TestStreamingFillShowsAllRows(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	m = updated.(Model)
+	m = updated.(*Model)
 
 	backends := []core.Backend{
 		fakeBackend{"system"}, fakeBackend{"brew"}, fakeBackend{"flatpak"}, fakeBackend{"snap"},
 	}
 	tm, _ := m.onAvailable(availableMsg{backends: backends})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	// Checks stream in over time: an empty backend and a couple of others land
 	// before brew/flatpak, so their panels are synced while still empty first.
@@ -294,7 +294,7 @@ func TestStreamingFillShowsAllRows(t *testing.T) {
 			}
 		}
 		tm, _ = m.onChecked(checkedMsg{result: checkResult{Backend: fakeBackend{s.name}, Updates: ups}})
-		m = tm.(Model)
+		m = tm.(*Model)
 	}
 
 	body := m.viewSelecting()
@@ -356,7 +356,7 @@ func TestDryRunToggle(t *testing.T) {
 	d := tea.KeyPressMsg{Code: 'd', Text: "d"}
 
 	tm, _ := m.keySelecting(d)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if !m.dryRun {
 		t.Fatal("d should enable dry run")
 	}
@@ -365,7 +365,7 @@ func TestDryRunToggle(t *testing.T) {
 	}
 
 	tm, _ = m.keySelecting(d)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.dryRun {
 		t.Fatal("d should toggle dry run back off")
 	}
@@ -390,13 +390,13 @@ func TestSpaceToggle(t *testing.T) {
 	}
 
 	tm, _ := m.keySelecting(space)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.selected[id] {
 		t.Fatal("space should deselect the focused row")
 	}
 
 	tm, _ = m.keySelecting(space)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if !m.selected[id] {
 		t.Fatal("space should re-select the focused row")
 	}
@@ -609,14 +609,14 @@ func TestNumberJump(t *testing.T) {
 
 	// "3" jumps to the third panel (index 2).
 	tm, _ := m.keySelecting(tea.KeyPressMsg{Code: '3', Text: "3"})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.focus != 2 {
 		t.Errorf("pressing 3 should focus panel index 2, got %d", m.focus)
 	}
 
 	// "9" is past the panel count — focus must not move.
 	tm, _ = m.keySelecting(tea.KeyPressMsg{Code: '9', Text: "9"})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.focus != 2 {
 		t.Errorf("out-of-range digit should be a no-op, focus moved to %d", m.focus)
 	}
