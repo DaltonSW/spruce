@@ -25,6 +25,7 @@ func (p progressiveFakeBackend) CheckProgressive(_ context.Context, emit func([]
 	return p.final, nil
 }
 
+// extractCheckedMsg pulls a checkedMsg out of a single tea.Msg or tea.BatchMsg.
 func extractCheckedMsg(msg tea.Msg) (checkedMsg, bool) {
 	if c, ok := msg.(checkedMsg); ok {
 		return c, true
@@ -42,6 +43,8 @@ func extractCheckedMsg(msg tea.Msg) (checkedMsg, bool) {
 	return checkedMsg{}, false
 }
 
+// containsCheckDone reports whether msg (or any command inside a BatchMsg)
+// produces a checkDoneMsg.
 func containsCheckDone(msg tea.Msg) bool {
 	if _, ok := msg.(checkDoneMsg); ok {
 		return true
@@ -86,9 +89,11 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 	tm, next := m.Update(streamMsg)
 	m = tm.(*Model)
 
-	// First message: partial snapshot with names + new versions.
 	msg1, ok := extractCheckedMsg(next())
-	if !ok || !msg1.partial {
+	if !ok {
+		t.Fatal("expected checkedMsg from stream")
+	}
+	if !msg1.partial {
 		t.Fatal("expected first checkedMsg to be partial")
 	}
 	tm, next = m.Update(msg1)
@@ -97,17 +102,18 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 	if !m.checking["system"] {
 		t.Error("partial check should keep system marked checking")
 	}
-	body := m.viewSelecting()
+	body := stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "bash") || !strings.Contains(body, "curl") {
 		t.Fatalf("partial check should already render rows:\n%s", body)
 	}
 
-	// User deselects bash while enrichment is still running.
 	m.selected["system/bash"] = false
 
-	// Second message: final enriched snapshot with installed versions and sizes.
 	msg2, ok := extractCheckedMsg(next())
-	if !ok || msg2.partial {
+	if !ok {
+		t.Fatal("expected final checkedMsg")
+	}
+	if msg2.partial {
 		t.Fatal("expected final checkedMsg to have partial=false")
 	}
 	tm, next = m.Update(msg2)
@@ -122,7 +128,7 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 	if !m.selected["system/curl"] {
 		t.Error("curl should remain selected after enrichment")
 	}
-	body = m.viewSelecting()
+	body = stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "5.2.1") || !strings.Contains(body, "2.0 MB") {
 		t.Errorf("final check should display enriched version and size:\n%s", body)
 	}
@@ -209,7 +215,7 @@ func TestReviewBlockedWhileProgressiveCheckRuns(t *testing.T) {
 		if got.checkWait != "system" {
 			t.Errorf("%q: checkWait = %q, want system", k.String(), got.checkWait)
 		}
-		if body := got.viewSelecting(); !strings.Contains(body, "wait for system to finish checking") {
+		if body := stripANSI(got.renderCurrentView()); !strings.Contains(body, "wait for system to finish checking") {
 			t.Errorf("%q: status line missing wait hint:\n%s", k.String(), body)
 		}
 	}

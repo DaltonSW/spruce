@@ -117,7 +117,6 @@ func TestIgnoredBackendInFlightCheckDropped(t *testing.T) {
 
 	m.toggleIgnored("npm")
 
-	// Late arrival of the pre-ignore check (gen 0).
 	tm, _ = m.onChecked(checkedMsg{
 		gen: 0,
 		result: checkResult{
@@ -149,7 +148,6 @@ func TestConcurrentCheckStreamsDrainIndependently(t *testing.T) {
 	ch1 := make(chan checkItem, 1)
 	ch2 := make(chan checkItem, 1)
 
-	// Startup stream registers ch1; un-ignoring npm starts a second stream ch2.
 	tm, cmd1 := m.Update(checkStreamMsg{ch: ch1})
 	m = tm.(*Model)
 	m.toggleIgnored("npm")
@@ -161,7 +159,6 @@ func TestConcurrentCheckStreamsDrainIndependently(t *testing.T) {
 	ch2 <- checkItem{result: checkResult{Backend: fakeBackend{"npm"}, Updates: []core.Update{{Name: "eslint", Source: "npm"}}}, gen: m.checkGen["npm"]}
 	close(ch2)
 
-	// Drain both streams to completion; neither may lose its channel or block.
 	for _, cmd := range []func() any{func() any { return cmd1() }, func() any { return cmd2() }} {
 		msg := cmd()
 		tm, next := m.Update(msg)
@@ -169,6 +166,7 @@ func TestConcurrentCheckStreamsDrainIndependently(t *testing.T) {
 		if next == nil {
 			t.Fatal("expected follow-up waitForCheck command after checkedMsg")
 		}
+		// Update returns a tea.BatchMsg containing waitForCheck; invoke inner commands.
 		if !containsCheckDone(next()) {
 			t.Fatalf("expected checkDoneMsg after stream close")
 		}
@@ -213,7 +211,6 @@ func TestSaveConfigCmdDropsOutOfOrderSave(t *testing.T) {
 	older := saveConfigCmd(config.Config{IgnoredBackends: map[string]bool{"npm": true}})
 	newer := saveConfigCmd(config.Config{IgnoredBackends: map[string]bool{"npm": false}})
 
-	// Execute out of order: newer first, then older.
 	newer()
 	older()
 
@@ -238,7 +235,6 @@ func TestAutoYesIsOneShotAfterInitialChecks(t *testing.T) {
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}})
 	m = tm.(*Model)
 
-	// Startup check finishes with 0 updates for brew.
 	tm, _ = m.onChecked(checkedMsg{gen: m.checkGen["brew"], result: checkResult{Backend: fakeBackend{"brew"}}})
 	m = tm.(*Model)
 	tm, _ = m.onCheckDone()
@@ -247,7 +243,6 @@ func TestAutoYesIsOneShotAfterInitialChecks(t *testing.T) {
 		t.Fatalf("state after empty -y check = %v, want stateSelecting", m.state)
 	}
 
-	// User opens Manage Backends, un-ignores npm, and npm returns an update.
 	m.state = stateManageBackends
 	m.toggleIgnored("npm")
 	tm, _ = m.onChecked(checkedMsg{
@@ -265,7 +260,7 @@ func TestAutoYesIsOneShotAfterInitialChecks(t *testing.T) {
 	}
 }
 
-// When every detected backend is ignored, viewSelecting should distinguish that
+// When every detected backend is ignored, Selecting should distinguish that
 // from "no supported package managers found" and surface the manage-backends key.
 func TestAllBackendsIgnoredShowsManageHint(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{
@@ -276,7 +271,7 @@ func TestAllBackendsIgnoredShowsManageHint(t *testing.T) {
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}}})
 	m = tm.(*Model)
 
-	body := stripANSI(m.viewSelecting())
+	body := stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "ignored") || !strings.Contains(body, "manage backends") {
 		t.Fatalf("expected ignored message with manage hint, got:\n%s", body)
 	}

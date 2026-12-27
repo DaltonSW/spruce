@@ -21,7 +21,7 @@ func TestReviewModalShowsPlanNotes(t *testing.T) {
 		}},
 	}
 
-	body := m.viewReviewing()
+	body := stripANSI(m.renderCurrentView())
 	for _, want := range []string{"also upgrade 1 dependent", "vim 9.2.0700 -> 9.2.0750"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review modal missing %q:\n%s", want, body)
@@ -35,7 +35,7 @@ func TestModalShowsResolvingWhilePlanning(t *testing.T) {
 	m.state = stateReviewing
 	m.planning = true
 
-	if body := m.viewReviewing(); !strings.Contains(body, "resolving") {
+	if body := stripANSI(m.renderCurrentView()); !strings.Contains(body, "resolving") {
 		t.Errorf("expected a resolving indicator while planning:\n%s", body)
 	}
 }
@@ -69,20 +69,17 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 	pkgA := core.Update{Name: "acl", Source: "brew", Kind: "formula"}
 	pkgB := core.Update{Name: "vim", Source: "brew", Kind: "formula"}
 
-	// Start planning A in review.
 	m.state = stateReviewing
 	tm, _ := m.startPlanning(map[string][]core.Update{"brew": {pkgA}})
 	m = tm.(*Model)
 	seqA := m.planSeq
 
-	// Back out of review; planning must stop and cancel.
 	tm, _ = m.keyReviewing(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = tm.(*Model)
 	if m.planning {
 		t.Fatal("leaving review should clear planning")
 	}
 
-	// Start planning B, then commit immediately (parks in stateApplying).
 	m.state = stateReviewing
 	tm, _ = m.startPlanning(map[string][]core.Update{"brew": {pkgB}})
 	m = tm.(*Model)
@@ -90,7 +87,6 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 	m.state = stateApplying
 	m.applying = map[string][]core.Update{"brew": {pkgB}}
 
-	// Late arrival of A's plan must be ignored.
 	tm, cmd := m.onPlansResolved(plansResolvedMsg{
 		seq:   seqA,
 		plans: map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{pkgA}}},
@@ -106,7 +102,6 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 		t.Errorf("stale plansResolvedMsg overwrote applying: %+v", m.applying)
 	}
 
-	// Arrival of B's plan proceeds normally.
 	tm, cmd = m.onPlansResolved(plansResolvedMsg{
 		seq:   seqB,
 		plans: map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{pkgB}}},

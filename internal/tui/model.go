@@ -1,23 +1,47 @@
-// Package tui implements the Bubble Tea (v2) front-end. It depends only on
-// core.Backend + the backend registry, never on any specific package manager.
+// Package tui implements the Bubble Tea (v2) + Bloom front-end. It depends only
+// on core.Backend + the backend registry, never on any specific package manager.
 package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/anim"
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"go.dalton.dog/spruce/internal/config"
 	"go.dalton.dog/spruce/internal/core"
 )
+
+// Stable bloom node IDs for focus, layout animation, scrollbars, and tests.
+const (
+	idHeader      bloom.ID = "header"
+	idActivityLog bloom.ID = "activity-log"
+
+	idModalReview  bloom.ID = "modal-review"
+	idModalInstall bloom.ID = "modal-install"
+	idModalBrewAsk bloom.ID = "modal-brew-ask"
+	idModalManage  bloom.ID = "modal-manage"
+
+	idBtnApply  bloom.ID = "btn-apply"
+	idBtnAlways bloom.ID = "btn-always"
+	idBtnDryRun bloom.ID = "btn-dry-run"
+	idBtnCancel bloom.ID = "btn-cancel"
+	idBtnClose  bloom.ID = "btn-close"
+)
+
+func panelID(src string) bloom.ID          { return bloom.ID("panel/" + src) }
+func panelSlotID(src string) bloom.ID      { return bloom.ID("slot/" + src) }
+func panelListID(src string) bloom.ID      { return bloom.ID("list/" + src) }
+func applyPanelSlotID(src string) bloom.ID { return bloom.ID("apply-slot/" + src) }
+func applyListID(src string) bloom.ID      { return bloom.ID("apply-list/" + src) }
 
 type state int
 
@@ -36,6 +60,12 @@ const (
 type row struct {
 	source string
 	update core.Update
+}
+
+// toastItem is one transient notification stacked in the bottom-right corner.
+type toastItem struct {
+	text     string
+	presence anim.Presence
 }
 
 // srcState tracks live progress for one backend during Applying.
@@ -142,7 +172,10 @@ type logEntry struct {
 	isError bool
 }
 
-// Model is the whole application state.
+const maxGlobalLogLines = 1000
+
+// Model is the whole application state. Methods take pointer receivers so
+// bloom's Root, Focus, and mouse handlers always mutate the live model.
 type Model struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -167,8 +200,12 @@ type Model struct {
 	selected   map[string]bool // keyed by Update.ID()
 	focus      int             // index into panels()
 	// checkWait names a backend whose in-flight Check blocked a review/install,
-	// shown in the status line until the next key or that check finishing.
+	// shown in the status line (and as a toast) until cleared.
 	checkWait string
+
+	// Per-backend cursor and scroll offset for bloom.List panels.
+	cursors map[string]int
+	offsets map[string]int
 
 	// allNames is every detected backend, ignored or not, for the
 	// manage-backends screen. manageCursor indexes into it.
@@ -185,11 +222,6 @@ type Model struct {
 	brewSkipAsk bool
 	// brewAskReturn is the state stateBrewAsk falls back to on cancel.
 	brewAskReturn state
-
-	// One table per backend owns that panel's cursor, paired with its scroll
-	// offset. Maps/pointers so value-copies of Model share state.
-	tables       map[string]*table.Model
-	tableOffsets map[string]int
 
 	// Reviewing / ConfirmInstall
 	// plans holds the resolved Plan per backend for the current confirm screen,
@@ -213,12 +245,15 @@ type Model struct {
 	// of m.selected so a single-package install shows only that package.
 	applying map[string][]core.Update
 
-	// globalLog is the cross-backend activity log for Applying/Done. logScroll
-	// is lines scrolled up from the newest entry (0 = pinned to the tail).
-	// logFailuresOnly limits it to EventError lines.
+	// Activity log state backed by bloom.Viewport + bloom.Buffer.
 	globalLog       []logEntry
-	logScroll       int
+	logBuf          *bloom.Buffer
+	logErrBuf       *bloom.Buffer
+	logPos          bloom.ViewportPos
 	logFailuresOnly bool
+
+	// Transient toast notifications.
+	toasts []*toastItem
 
 	// Flags from the CLI.
 	autoYes          bool // -y
@@ -230,8 +265,9 @@ type Model struct {
 	// updateVer is the launch-time release check result; nil until it returns.
 	updateVer *versionResult
 
-	tick    int  // unified animation counter driving borders, spinner, and bars
-	ticking bool // animation tick loop is running
+	tick       int           // spinner & indeterminate bar tick counter
+	ticking    bool          // spinner tick loop is running
+	borderLoop anim.Sequence // continuous phase driving Box.BorderFx
 }
 
 // Options carries the CLI flags that shape a run.
@@ -259,17 +295,21 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		checking:         map[string]bool{},
 		checkGen:         map[string]int{},
 		selected:         map[string]bool{},
+		cursors:          map[string]int{},
+		offsets:          map[string]int{},
 		progress:         map[string]*srcState{},
-		tables:           map[string]*table.Model{},
-		tableOffsets:     map[string]int{},
 		planCache:        map[string]core.Plan{},
+		logBuf:           bloom.NewBuffer(""),
+		logErrBuf:        bloom.NewBuffer(""),
+		logPos:           bloom.ViewportEnd,
 		autoYes:          opts.AutoYes,
 		autoApplyPending: opts.AutoYes,
 		demo:             opts.Demo,
 		dryRun:           opts.DryRun,
 		version:          opts.Version,
 		cfg:              opts.Config,
-		ticking:          true, // Init starts the tick loop
+		ticking:          true,
+		borderLoop:       anim.NewLoop(1800*time.Millisecond, anim.FPS(24)),
 	}
 	m.ui = bloom.New(
 		bloom.WithFocus(&m.focusMgr),
@@ -284,34 +324,42 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 
 var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// spin returns the current braille spinner frame, derived from the unified
-// animation clock so spinners never trigger extra off-beat redraws.
-func (m Model) spin() string {
+// spin returns the current braille spinner frame.
+func (m *Model) spin() string {
 	return spinnerFrames[m.tick%len(spinnerFrames)]
 }
 
-// borderPhase returns the gradient border sweep position (in palette loops),
-// scaled so the rotation speed stays constant regardless of animFPS.
-func (m Model) borderPhase() float64 {
-	return float64(m.tick) * (0.9 / animFPS)
-}
-
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.ui.Init(), availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd())
+	return tea.Batch(
+		m.ui.Init(),
+		availableCmd(m.demo),
+		checkVersionCmd(m.ctx, m.version),
+		tickCmd(),
+		m.borderLoop.Loop(),
+	)
 }
 
-// animating reports whether anything on screen needs the spinner/gradient
-// ticking: discovery, an in-flight Check, or an apply in progress.
-func (m Model) animating() bool {
+// animating reports whether anything on screen needs the spinner/border loop
+// running: discovery, an in-flight Check, plan resolution, or an active apply.
+func (m *Model) animating() bool {
 	return m.state == stateDiscovering || m.state == stateApplying ||
 		m.planning || len(m.checking) > 0
+}
+
+// notify pushes a toast notification that auto-hides after 3 seconds.
+func (m *Model) notify(text string) tea.Cmd {
+	t := &toastItem{
+		text:     text,
+		presence: anim.NewPresence(anim.Duration(200 * time.Millisecond)),
+	}
+	m.toasts = append(m.toasts, t)
+	return t.presence.ShowFor(3 * time.Second)
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
-
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.syncAllPanels()
@@ -320,12 +368,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		_, cmd := m.handleKey(msg)
 		cmds = append(cmds, cmd)
 
+	case bloom.CopyMsg:
+		if len(msg.Text) > 0 {
+			cmds = append(cmds, m.notify(fmt.Sprintf("Copied %d characters", len(msg.Text))))
+		}
+
 	case tickMsg:
 		m.tick++
 		if m.animating() {
 			cmds = append(cmds, tickCmd())
 		} else {
 			m.ticking = false
+			if m.borderLoop.Animating() {
+				m.borderLoop.Stop()
+			}
 		}
 
 	case availableMsg:
@@ -370,8 +426,78 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateVer = &msg.result
 	}
 
+	// Drive bloom animations (border loop, toasts) and Root (layout animation,
+	// tooltips, hover, mouse handlers).
+	cmds = append(cmds, anim.Update(msg, &m.borderLoop))
+	for _, t := range m.toasts {
+		cmds = append(cmds, t.presence.Update(msg))
+	}
+	m.toasts = slices.DeleteFunc(m.toasts, func(t *toastItem) bool { return !t.presence.Visible() })
 	cmds = append(cmds, m.ui.Update(msg))
+
+	// Keep m.focus aligned if a mouse click focused a panel via WithFocus.
+	m.syncFocusFromMgr()
+
 	return m, tea.Batch(cmds...)
+}
+
+// syncFocusFromMgr mirrors bloom.Focus back into m.focus when on Selecting.
+func (m *Model) syncFocusFromMgr() {
+	if m.state != stateSelecting {
+		return
+	}
+	cur := m.focusMgr.Current()
+	if cur == "" {
+		return
+	}
+	for i, src := range m.panels() {
+		if panelID(src) == cur {
+			m.focus = i
+			return
+		}
+	}
+}
+
+// pushModalFocus confines bloom.Focus to modalID and optionally focuses defID.
+func (m *Model) pushModalFocus(modalID, defID bloom.ID) {
+	m.focusMgr.Push(modalID)
+	if defID != "" {
+		m.focusMgr.Set(defID)
+	}
+}
+
+// popModalFocus leaves the current modal scope and restores panel focus.
+func (m *Model) popModalFocus() {
+	if m.focusMgr.Scope() != "" {
+		m.focusMgr.Pop()
+	}
+	if src := m.focusedSource(); src != "" && m.state == stateSelecting {
+		m.focusMgr.Set(panelID(src))
+	}
+}
+
+// closeActiveModal dismisses whichever modal state is open (used by Esc and
+// clicking outside a modal layer).
+func (m *Model) closeActiveModal() {
+	switch m.state {
+	case stateReviewing:
+		m.cancelPlanning()
+		m.plans = nil
+		m.state = stateSelecting
+		m.popModalFocus()
+	case stateConfirmInstall:
+		m.cancelPlanning()
+		m.plans = nil
+		m.installTarget = nil
+		m.state = stateSelecting
+		m.popModalFocus()
+	case stateBrewAsk:
+		m.state = m.brewAskReturn
+		m.popModalFocus()
+	case stateManageBackends:
+		m.state = stateSelecting
+		m.popModalFocus()
+	}
 }
 
 // onPlansResolved stores the resolved plans and derives the apply selection.
@@ -404,12 +530,13 @@ func (m *Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// beginApply is the single choke point for every apply key press. It gates on
+// beginApply is the single choke point for every apply action. It gates on
 // brew's ask-mode consent before handing off to startApply.
 func (m *Model) beginApply() (tea.Model, tea.Cmd) {
 	if m.needsBrewAsk() {
 		m.brewAskReturn = m.state
 		m.state = stateBrewAsk
+		m.pushModalFocus(idModalBrewAsk, idBtnApply)
 		return m, nil
 	}
 	return m.startApply()
@@ -418,7 +545,7 @@ func (m *Model) beginApply() (tea.Model, tea.Cmd) {
 // needsBrewAsk reports whether the pending selection includes brew and the
 // user hasn't consented (this run or via config) to suppress its ask-mode
 // prompts.
-func (m Model) needsBrewAsk() bool {
+func (m *Model) needsBrewAsk() bool {
 	if m.demo || m.dryRun || m.autoYes || m.brewSkipAsk || m.cfg.BrewAutoConfirm {
 		return false
 	}
@@ -430,13 +557,13 @@ func (m Model) needsBrewAsk() bool {
 
 // startApply transitions into Applying. When plans are still resolving it
 // parks there and lets onPlansResolved launch the run.
-//
-// m.applying is seeded here (not left for onPlansResolved) so the screen
-// doesn't briefly show "Nothing to apply." while plans resolve.
 func (m *Model) startApply() (tea.Model, tea.Cmd) {
 	m.applying = m.pendingApplySelection()
 	m.state = stateApplying
 	m.installTarget = nil
+	for m.focusMgr.Scope() != "" {
+		m.focusMgr.Pop()
+	}
 	m.stampBrewConsent()
 	if m.planning {
 		return m, m.ensureTick()
@@ -447,7 +574,7 @@ func (m *Model) startApply() (tea.Model, tea.Cmd) {
 
 // pendingApplySelection mirrors the selection startPlanning was called with
 // for the current screen, for use before the resolved Plan is back.
-func (m Model) pendingApplySelection() map[string][]core.Update {
+func (m *Model) pendingApplySelection() map[string][]core.Update {
 	if m.installTarget != nil {
 		u := m.installTarget.update
 		u.Pinned = false
@@ -483,6 +610,12 @@ func (m *Model) seedApplyProgress() {
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.Cancel) {
+		// If text is selected with the mouse, ctrl+c copies instead of quitting.
+		if m.ui != nil {
+			if cmd := m.ui.CopySelection(); cmd != nil {
+				return m, cmd
+			}
+		}
 		m.cancel()
 		// During an active apply, wait briefly for backends to kill process
 		// groups / cancel D-Bus transactions before exiting. A second Ctrl+C
@@ -492,6 +625,14 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} })
 		}
 		return m, tea.Quit
+	}
+
+	// In modal states, let bloom.Focus handle Tab/Shift+Tab and button Press
+	// (Enter/Space on a focused button) before falling back to modal shortcuts.
+	if m.isModalState() && m.ui != nil && m.ui.Frame() != nil {
+		if cmd, ok := m.focusMgr.Update(msg, m.ui.Frame()); ok {
+			return m, cmd
+		}
 	}
 
 	switch m.state {
@@ -519,43 +660,62 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// keyLog scrolls the activity log and toggles its filter.
+func (m *Model) isModalState() bool {
+	switch m.state {
+	case stateReviewing, stateConfirmInstall, stateBrewAsk, stateManageBackends:
+		return true
+	}
+	return false
+}
+
+// toggleLogFilter flips the activity log between all entries and failures only,
+// re-pinning the viewport to the tail.
+func (m *Model) toggleLogFilter() {
+	m.logFailuresOnly = !m.logFailuresOnly
+	m.logPos = bloom.ViewportEnd
+}
+
+// keyLog scrolls the activity log viewport and toggles its filter.
 func (m *Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.LogFilter) {
-		m.logFailuresOnly = !m.logFailuresOnly
-		// The old offset was counted against the other list; re-pin to the tail.
-		m.logScroll = 0
+		m.toggleLogFilter()
 		return m, nil
 	}
-	hi := m.logScrollMax()
-	page := m.logVisibleHeight()
+	var v bloom.ViewportView
+	var ok bool
+	if m.ui != nil && m.ui.Frame() != nil {
+		v, ok = m.ui.Frame().Viewport(idActivityLog)
+	}
+	if !ok {
+		// Fallback when no frame has been drawn yet (e.g. unit tests): solve
+		// the current layout to obtain real viewport geometry.
+		w, h := m.width, m.height
+		if w <= 0 {
+			w = 80
+		}
+		if h <= 0 {
+			h = 24
+		}
+		v, ok = bloom.Solve(w, h, m.layout()).Viewport(idActivityLog)
+	}
+	if !ok {
+		return m, nil
+	}
 	switch {
 	case key.Matches(msg, m.keys.Up):
-		m.logScroll = clampInt(m.logScroll+1, 0, hi)
+		m.logPos = v.Up(1)
 	case key.Matches(msg, m.keys.Down):
-		m.logScroll = clampInt(m.logScroll-1, 0, hi)
+		m.logPos = v.Down(1)
 	case key.Matches(msg, m.keys.PageUp):
-		m.logScroll = clampInt(m.logScroll+page, 0, hi)
+		m.logPos = v.PageUp()
 	case key.Matches(msg, m.keys.PageDown):
-		m.logScroll = clampInt(m.logScroll-page, 0, hi)
+		m.logPos = v.PageDown()
 	case key.Matches(msg, m.keys.Home):
-		m.logScroll = hi
+		m.logPos = v.Top()
 	case key.Matches(msg, m.keys.End):
-		m.logScroll = 0
+		m.logPos = bloom.ViewportEnd
 	}
 	return m, nil
-}
-
-// logVisibleHeight is logPanelContentHeight floored at 0 (it's -1 when the log
-// isn't shown) for scroll math.
-func (m Model) logVisibleHeight() int {
-	return max(m.logPanelContentHeight(), 0)
-}
-
-// logScrollMax is the furthest logScroll can go, counted against visibleLog so
-// the filter can't scroll past entries it isn't showing.
-func (m Model) logScrollMax() int {
-	return max(len(m.visibleLog())-m.logVisibleHeight(), 0)
 }
 
 // restartChecks returns from the Done screen to a fresh Selecting list,
@@ -580,17 +740,20 @@ func (m *Model) restartChecks() (tea.Model, tea.Cmd) {
 	m.planCache = map[string]core.Plan{}
 	m.applyCh = nil
 	m.focus = 0
-	m.globalLog = nil
-	m.logScroll = 0
-	m.tables = map[string]*table.Model{}
-	m.tableOffsets = map[string]int{}
+	m.clearGlobalLog()
+	m.cursors = map[string]int{}
+	m.offsets = map[string]int{}
 	m.syncAllPanels()
 
 	m.state = stateSelecting
 	if len(backends) == 0 {
 		return m, nil
 	}
-	return m, tea.Batch(startRescanCmd(m.ctx, backends, m.checkGen), m.ensureTick())
+	return m, tea.Batch(
+		startRescanCmd(m.ctx, backends, m.checkGen),
+		m.ensureTick(),
+		m.notify("Rescanning package managers…"),
+	)
 }
 
 // returnToUpdates is the fast return from the Done screen: it reuses cached
@@ -598,8 +761,6 @@ func (m *Model) restartChecks() (tea.Model, tea.Cmd) {
 // failures can be retried. Dry runs never mutated the system, so nothing is
 // pruned.
 func (m *Model) returnToUpdates() (tea.Model, tea.Cmd) {
-	// A backend-wide failure (st.failed) means nothing ran, so keep all its
-	// items; otherwise keep only the items that individually errored.
 	if !m.dryRun {
 		remove := map[string]bool{}
 		for name, ups := range m.applying {
@@ -637,17 +798,44 @@ func (m *Model) returnToUpdates() (tea.Model, tea.Cmd) {
 	m.plans = nil
 	m.applyCh = nil
 	m.installTarget = nil
-	m.globalLog = nil
-	m.logScroll = 0
+	m.clearGlobalLog()
 
-	// Fresh tables so cursors can't dangle past the now-shorter row slices.
-	m.tables = map[string]*table.Model{}
-	m.tableOffsets = map[string]int{}
+	// Fresh cursors/offsets so they can't dangle past the now-shorter slices.
+	m.cursors = map[string]int{}
+	m.offsets = map[string]int{}
 	m.focus = 0
 	m.syncAllPanels()
 
 	m.state = stateSelecting
 	return m, nil
+}
+
+func (m *Model) openReview(sel map[string][]core.Update) (tea.Model, tea.Cmd) {
+	m.state = stateReviewing
+	m.pushModalFocus(idModalReview, idBtnApply)
+	return m.startPlanning(sel)
+}
+
+func (m *Model) openInstallOne(r row) (tea.Model, tea.Cmd) {
+	rr := r
+	m.installTarget = &rr
+	m.state = stateConfirmInstall
+	m.pushModalFocus(idModalInstall, idBtnApply)
+	// Clear Pinned on the copy so backends that skip pinned items in Apply
+	// (e.g. brew) honor this explicit per-package override.
+	u := rr.update
+	u.Pinned = false
+	return m.startPlanning(map[string][]core.Update{rr.source: {u}})
+}
+
+func (m *Model) openManageBackends() {
+	m.state = stateManageBackends
+	if m.manageCursor >= len(m.allNames) {
+		m.manageCursor = 0
+	}
+	// Push scope without focusing the Close button so Space toggles the
+	// highlighted backend row rather than pressing Close.
+	m.pushModalFocus(idModalManage, "")
 }
 
 func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -661,22 +849,20 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.restartChecks()
 		}
 	case key.Matches(msg, m.keys.Manage):
-		m.state = stateManageBackends
-		if m.manageCursor >= len(m.allNames) {
-			m.manageCursor = 0
-		}
+		m.openManageBackends()
 	case key.Matches(msg, m.keys.Up):
-		m.moveInPanel(func(t *table.Model) { t.MoveUp(1) })
+		m.moveCursor(-1)
 	case key.Matches(msg, m.keys.Down):
-		m.moveInPanel(func(t *table.Model) { t.MoveDown(1) })
+		m.moveCursor(1)
 	case key.Matches(msg, m.keys.PageUp):
-		m.moveInPanel(func(t *table.Model) { t.MoveUp(t.Height()) })
+		m.moveCursor(-m.panelPageStep(m.focusedSource()))
 	case key.Matches(msg, m.keys.PageDown):
-		m.moveInPanel(func(t *table.Model) { t.MoveDown(t.Height()) })
+		m.moveCursor(m.panelPageStep(m.focusedSource()))
 	case key.Matches(msg, m.keys.Home):
-		m.moveInPanel(func(t *table.Model) { t.GotoTop() })
+		m.setCursor(m.focusedSource(), 0)
 	case key.Matches(msg, m.keys.End):
-		m.moveInPanel(func(t *table.Model) { t.GotoBottom() })
+		src := m.focusedSource()
+		m.setCursor(src, len(m.sourceRows(src))-1)
 	case key.Matches(msg, m.keys.Left):
 		if m.focus > 0 {
 			m.setFocus(m.focus - 1)
@@ -694,8 +880,6 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setFocus((m.focus - 1 + n) % n)
 		}
 	case key.Matches(msg, m.keys.Jump):
-		// Number badges focus a panel. Bindings don't report which key
-		// matched, so parse the digit.
 		if d, err := strconv.Atoi(msg.String()); err == nil && d >= 1 && d <= len(m.panels()) {
 			m.setFocus(d - 1)
 		}
@@ -711,39 +895,34 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.setAll(false)
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
+		if m.dryRun {
+			return m, m.notify("Dry-run enabled")
+		}
+		return m, m.notify("Dry-run disabled")
 	case key.Matches(msg, m.keys.Review):
 		if m.anySelected() {
 			sel := m.selectionByBackend()
 			if m.blockOnChecking(sel) {
-				return m, nil
+				return m, m.notify("Wait for " + m.checkWait + " to finish checking")
 			}
-			m.state = stateReviewing
-			return m.startPlanning(sel)
+			return m.openReview(sel)
 		}
 	case key.Matches(msg, m.keys.InstallPanel):
 		if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
-			return m, nil
+			return m, m.notify("Wait for " + m.checkWait + " to finish checking")
 		}
 		// N, then a, then Enter in one keystroke.
 		m.setAll(false)
 		m.setAllInSource(m.focusedSource(), true)
 		if m.anySelected() {
-			m.state = stateReviewing
-			return m.startPlanning(m.selectionByBackend())
+			return m.openReview(m.selectionByBackend())
 		}
 	case key.Matches(msg, m.keys.Install):
 		if r, ok := m.currentRow(); ok {
 			if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
-				return m, nil
+				return m, m.notify("Wait for " + m.checkWait + " to finish checking")
 			}
-			rr := r
-			m.installTarget = &rr
-			m.state = stateConfirmInstall
-			// Clear Pinned on the copy so backends that skip pinned items in
-			// Apply (e.g. brew) honor this explicit per-package override.
-			u := rr.update
-			u.Pinned = false
-			return m.startPlanning(map[string][]core.Update{rr.source: {u}})
+			return m.openInstallOne(r)
 		}
 	}
 	return m, nil
@@ -791,7 +970,7 @@ func (m *Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd)
 
 // cachedPlans returns cached Plans for sel, succeeding only when every
 // backend's selection is a single cached package (the install-one modal).
-func (m Model) cachedPlans(sel map[string][]core.Update) (map[string]core.Plan, bool) {
+func (m *Model) cachedPlans(sel map[string][]core.Update) (map[string]core.Plan, bool) {
 	out := make(map[string]core.Plan, len(sel))
 	for name, ups := range sel {
 		if len(ups) != 1 {
@@ -809,31 +988,81 @@ func (m Model) cachedPlans(sel map[string][]core.Update) (map[string]core.Plan, 
 	return out, true
 }
 
-// moveInPanel applies a movement to the focused panel's table and resyncs it
-// so the cursor marker follows. The cursor never leaves the focused panel.
-func (m *Model) moveInPanel(move func(*table.Model)) {
+// cursorOf returns src's clamped cursor index, or 0 when empty.
+func (m *Model) cursorOf(src string, total int) int {
+	if total <= 0 {
+		return 0
+	}
+	return clampInt(m.cursors[src], 0, total-1)
+}
+
+// setCursor moves src's cursor, syncing its scroll offset from the last frame.
+func (m *Model) setCursor(src string, idx int) {
+	if src == "" {
+		return
+	}
+	total := len(m.sourceRows(src))
+	if total == 0 {
+		m.cursors[src] = 0
+		m.offsets[src] = 0
+		return
+	}
+	if m.ui != nil && m.ui.Frame() != nil {
+		if lv, ok := m.ui.Frame().List(panelListID(src)); ok {
+			m.offsets[src] = lv.First
+		}
+	}
+	m.cursors[src] = clampInt(idx, 0, total-1)
+}
+
+// moveCursor moves the focused panel's cursor by delta rows, clamped locally.
+func (m *Model) moveCursor(delta int) {
 	src := m.focusedSource()
 	if src == "" {
 		return
 	}
-	move(m.tableFor(src))
-	m.syncTable(src)
+	total := len(m.sourceRows(src))
+	if total == 0 {
+		return
+	}
+	m.setCursor(src, m.cursorOf(src, total)+delta)
 }
 
-// setFocus moves the panel focus, resyncing the panels that gained and lost it.
+// panelPageStep returns how many rows PgUp/PgDn moves in src's panel.
+func (m *Model) panelPageStep(src string) int {
+	if m.ui != nil && m.ui.Frame() != nil {
+		if lv, ok := m.ui.Frame().List(panelListID(src)); ok && lv.Visible > 0 {
+			return max(lv.Visible-1, 1)
+		}
+	}
+	return max(m.panelTotalHeight(src)-3, 1)
+}
+
+// setFocus moves panel focus by index and keeps bloom.Focus synced.
 func (m *Model) setFocus(i int) {
-	old := m.focusedSource()
-	m.focus = i
-	m.syncTable(old)
-	m.syncTable(m.focusedSource())
+	ps := m.panels()
+	if len(ps) == 0 {
+		m.focus = 0
+		return
+	}
+	m.focus = clampInt(i, 0, len(ps)-1)
+	m.focusMgr.Set(panelID(ps[m.focus]))
+}
+
+// focusSource focuses the panel for src if present.
+func (m *Model) focusSource(src string) {
+	for i, s := range m.panels() {
+		if s == src {
+			m.setFocus(i)
+			return
+		}
+	}
 }
 
 func (m *Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
-		m.cancelPlanning()
-		m.plans = nil
-		m.state = stateSelecting
+		m.closeActiveModal()
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
 	case key.Matches(msg, m.keys.Apply):
@@ -849,10 +1078,7 @@ func (m *Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
-		m.cancelPlanning()
-		m.plans = nil
-		m.state = stateSelecting
-		m.installTarget = nil
+		m.closeActiveModal()
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
 	case key.Matches(msg, m.keys.Apply):
@@ -870,7 +1096,7 @@ func (m *Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
-		m.state = m.brewAskReturn
+		m.closeActiveModal()
 	case key.Matches(msg, m.keys.Always):
 		m.brewSkipAsk = true
 		m.cfg.BrewAutoConfirm = true
@@ -890,7 +1116,7 @@ func (m *Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
-		m.state = stateSelecting
+		m.closeActiveModal()
 	case key.Matches(msg, m.keys.Up):
 		if m.manageCursor > 0 {
 			m.manageCursor--
@@ -911,15 +1137,18 @@ func (m *Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ensureTick restarts the animation loop, which halts itself when idle. Call
-// on re-entering an animating state. The guard prevents stacking two loops
-// (double-speed animation).
+// ensureTick restarts the animation loops (spinner tick + bloom border loop),
+// which halt themselves when idle.
 func (m *Model) ensureTick() tea.Cmd {
-	if m.ticking {
-		return nil
+	var cmds []tea.Cmd
+	if !m.ticking {
+		m.ticking = true
+		cmds = append(cmds, tickCmd())
 	}
-	m.ticking = true
-	return tickCmd()
+	if !m.borderLoop.Animating() {
+		cmds = append(cmds, m.borderLoop.Loop())
+	}
+	return tea.Batch(cmds...)
 }
 
 // onAvailable shows every detected backend's panel right away, then starts the
@@ -939,6 +1168,9 @@ func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 		toCheck = append(toCheck, b)
 	}
 	m.state = stateSelecting
+	if len(m.discovered) > 0 {
+		m.setFocus(0)
+	}
 	if len(toCheck) == 0 {
 		return m, nil
 	}
@@ -1084,23 +1316,27 @@ func (m *Model) toggleCurrent() {
 	}
 	id := r.update.ID()
 	m.selected[id] = !m.selected[id]
-	m.syncTable(m.focusedSource())
+}
+
+func (m *Model) toggleRow(r row) {
+	if r.update.Pinned {
+		return
+	}
+	id := r.update.ID()
+	m.selected[id] = !m.selected[id]
 }
 
 // currentRow returns the row under the cursor in the focused panel.
-func (m Model) currentRow() (row, bool) {
+func (m *Model) currentRow() (row, bool) {
 	src := m.focusedSource()
 	if src == "" {
 		return row{}, false
 	}
 	rs := m.sourceRows(src)
-	i := 0
-	if t := m.tables[src]; t != nil {
-		i = t.Cursor()
-	}
-	if i < 0 || i >= len(rs) {
+	if len(rs) == 0 {
 		return row{}, false
 	}
+	i := m.cursorOf(src, len(rs))
 	return rs[i], true
 }
 
@@ -1110,9 +1346,6 @@ func (m *Model) setAll(v bool) {
 			continue
 		}
 		m.selected[r.update.ID()] = v
-	}
-	for _, s := range m.panelSources() {
-		m.syncTable(s)
 	}
 }
 
@@ -1127,10 +1360,9 @@ func (m *Model) setAllInSource(src string, v bool) {
 		}
 		m.selected[r.update.ID()] = v
 	}
-	m.syncTable(src)
 }
 
-func (m Model) anySelected() bool {
+func (m *Model) anySelected() bool {
 	for _, v := range m.selected {
 		if v {
 			return true
@@ -1140,7 +1372,7 @@ func (m Model) anySelected() bool {
 }
 
 // selectionByBackend groups the currently-selected updates by backend name.
-func (m Model) selectionByBackend() map[string][]core.Update {
+func (m *Model) selectionByBackend() map[string][]core.Update {
 	out := map[string][]core.Update{}
 	for _, r := range m.rows {
 		if m.selected[r.update.ID()] {
@@ -1265,30 +1497,71 @@ func indexOfPkg(pkgs []core.Update, name string) int {
 	return -1
 }
 
+func (m *Model) clearGlobalLog() {
+	m.globalLog = nil
+	if m.logBuf != nil {
+		m.logBuf.Clear()
+	}
+	if m.logErrBuf != nil {
+		m.logErrBuf.Clear()
+	}
+	m.logPos = bloom.ViewportEnd
+}
+
+func appendCappedLine(buf *bloom.Buffer, line string) {
+	if buf == nil {
+		return
+	}
+	buf.Append(line)
+	if over := buf.Len() - maxGlobalLogLines; over > 0 {
+		buf.Delete(bloom.Pos{}, bloom.Pos{Line: over})
+	}
+}
+
 // appendGlobalLog records one activity-log line (splitting multi-line messages
-// so embedded newlines can't break the log panel's height), keeping a bounded
-// tail. When scrolled up, the offset grows so the view stays put — but only for
-// lines the current filter shows, or the view would shift under an invisible
-// line.
+// so embedded newlines become separate lines), keeping both the structured
+// slice and the bloom.Buffers bounded.
 func (m *Model) appendGlobalLog(source, text string, isError bool) {
-	const max = 1000
+	if m.logBuf == nil {
+		m.logBuf = bloom.NewBuffer("")
+	}
+	if m.logErrBuf == nil {
+		m.logErrBuf = bloom.NewBuffer("")
+	}
+	label := m.sourceLabel(source)
 	for _, line := range strings.Split(strings.TrimRight(text, "\r\n"), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			continue
 		}
 		m.globalLog = append(m.globalLog, logEntry{source: source, text: line, isError: isError})
-		if m.logScroll > 0 && (!m.logFailuresOnly || isError) {
-			m.logScroll++
+		styled := label + " " + dimStyle.Render(stripCR(line))
+		appendCappedLine(m.logBuf, styled)
+		if isError {
+			appendCappedLine(m.logErrBuf, styled)
 		}
 	}
-	if len(m.globalLog) > max {
-		m.globalLog = m.globalLog[len(m.globalLog)-max:]
+	if len(m.globalLog) > maxGlobalLogLines {
+		m.globalLog = m.globalLog[len(m.globalLog)-maxGlobalLogLines:]
 	}
 }
 
+// activeLogBuf returns the bloom.Buffer for the current filter mode.
+func (m *Model) activeLogBuf() *bloom.Buffer {
+	if m.logFailuresOnly {
+		if m.logErrBuf == nil {
+			m.logErrBuf = bloom.NewBuffer("")
+		}
+		return m.logErrBuf
+	}
+	if m.logBuf == nil {
+		m.logBuf = bloom.NewBuffer("")
+	}
+	return m.logBuf
+}
+
 // visibleLog is the globalLog entries the current filter shows.
-func (m Model) visibleLog() []logEntry {
+func (m *Model) visibleLog() []logEntry {
 	if !m.logFailuresOnly {
 		return m.globalLog
 	}

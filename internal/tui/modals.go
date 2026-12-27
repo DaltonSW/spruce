@@ -2,155 +2,86 @@ package tui
 
 import (
 	"fmt"
+	"time"
 
-	"charm.land/lipgloss/v2"
+	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/anim"
+	"bloomfx.dev/bloom/fx"
+	"bloomfx.dev/bloom/on"
+	tea "charm.land/bubbletea/v2"
 )
 
-// viewReviewing floats the review modal over the Selecting grid.
-func (m Model) viewReviewing() string {
-	backdrop := m.viewSelecting()
-	modal := m.reviewModal()
+// modalNoteWidth caps the width of confirm/consent modal text so wrapped notes
+// stay readable on wide terminals.
+const modalNoteWidth = 60
 
-	x := max((m.width-lipgloss.Width(modal))/2, 0)
-	y := max((lipgloss.Height(backdrop)-lipgloss.Height(modal))/2, 0)
-
-	bg := lipgloss.NewLayer(backdrop)
-	fg := lipgloss.NewLayer(modal).X(x).Y(y).Z(1)
-	return lipgloss.NewCompositor(bg, fg).Render()
+var modalAnimOpts = []anim.Option{
+	anim.Duration(180 * time.Millisecond),
+	anim.Ease(anim.OutCubic),
 }
 
-// viewConfirmInstall floats the single-package install confirmation over the
-// Selecting grid.
-func (m Model) viewConfirmInstall() string {
-	backdrop := m.viewSelecting()
-	modal := m.installModal()
+// modalLayer wraps body in a centered, dimmed-backdrop, drop-shadowed modal
+// Bloom layer with Enter/Exit transitions and click-outside dismissal.
+func (m *Model) modalLayer(id bloom.ID, title string, body bloom.Child) bloom.LayerNode {
+	box := bloom.Box(modalBoxStyle, body).
+		Edge(bloom.Top, bloom.Start, bloom.Text(" "+title+" ").Style(titleStyle))
 
-	x := max((m.width-lipgloss.Width(modal))/2, 0)
-	y := max((lipgloss.Height(backdrop)-lipgloss.Height(modal))/2, 0)
-
-	bg := lipgloss.NewLayer(backdrop)
-	fg := lipgloss.NewLayer(modal).X(x).Y(y).Z(1)
-	return lipgloss.NewCompositor(bg, fg).Render()
+	return bloom.Layer(box).
+		ID(id).
+		Modal().
+		Margin(2).
+		Backdrop(fx.Dim{Amount: 0.6}).
+		Shadow(2, 1, fx.Dim{Amount: 0.7}).
+		Enter(modalAnimOpts, fx.Slide{From: bloom.Bottom}, fx.Fade{}).
+		Exit(modalAnimOpts, fx.Fade{}).
+		On(on.ClickOutside(func() tea.Cmd {
+			m.closeActiveModal()
+			return nil
+		}))
 }
 
-// viewBrewAsk floats the brew ask-mode consent dialog over the Selecting grid.
-func (m Model) viewBrewAsk() string {
-	backdrop := m.viewSelecting()
-	modal := m.brewAskModal()
-
-	x := max((m.width-lipgloss.Width(modal))/2, 0)
-	y := max((lipgloss.Height(backdrop)-lipgloss.Height(modal))/2, 0)
-
-	bg := lipgloss.NewLayer(backdrop)
-	fg := lipgloss.NewLayer(modal).X(x).Y(y).Z(1)
-	return lipgloss.NewCompositor(bg, fg).Render()
-}
-
-// brewAskModal offers to answer brew's per-install confirmations on the user's
-// behalf — once, or permanently via config.
-func (m Model) brewAskModal() string {
-	body := []string{
-		titleStyle.Render("Homebrew wants to confirm installs"),
-		"",
-		dimStyle.Render("Homebrew normally asks you to confirm each install or"),
-		dimStyle.Render("upgrade. You already reviewed this selection with spruce —"),
-		dimStyle.Render("should spruce answer yes on your behalf?"),
-		"",
-		helpRow(m.width, m.keys.brewAskHelp()),
+// modalButton builds a focusable, keyboard-pressable, clickable modal button.
+func (m *Model) modalButton(id bloom.ID, label string, primary bool, action func() tea.Cmd) bloom.Child {
+	st := buttonStyle
+	hover := buttonHoverStyle
+	if primary {
+		st = buttonPrimaryStyle
+		hover = buttonPrimaryHoverStyle
 	}
-
-	content := lipgloss.JoinVertical(lipgloss.Left, body...)
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(colAccent)).
-		Padding(1, 3).
-		Render(content)
+	if m.focusMgr.Is(id) {
+		st = buttonFocusedStyle
+	}
+	return bloom.Auto(
+		bloom.Box(st, bloom.Text(label)).
+			ID(id).
+			Focusable().
+			HoverStyle(hover).
+			On(on.Press(action)),
+	)
 }
 
-// viewManageBackends floats the manage-backends modal over the Selecting grid.
-func (m Model) viewManageBackends() string {
-	backdrop := m.viewSelecting()
-	modal := m.manageBackendsModal()
-
-	x := max((m.width-lipgloss.Width(modal))/2, 0)
-	y := max((lipgloss.Height(backdrop)-lipgloss.Height(modal))/2, 0)
-
-	bg := lipgloss.NewLayer(backdrop)
-	fg := lipgloss.NewLayer(modal).X(x).Y(y).Z(1)
-	return lipgloss.NewCompositor(bg, fg).Render()
+// toastsLayer renders stacked auto-hiding toast notifications in the
+// top-right corner so they never obscure the status bar or help footer.
+func (m *Model) toastsLayer() bloom.LayerNode {
+	stack := make([]bloom.Child, len(m.toasts))
+	for i, t := range m.toasts {
+		box := bloom.Box(toastBoxStyle, bloom.Text(t.text).Style(pinStyle))
+		stack[i] = bloom.Present(t.presence, box, fx.Slide{From: bloom.Right}, fx.Fade{})
+	}
+	return bloom.Layer(bloom.Column(stack...).Align(bloom.End)).
+		Anchor(bloom.End, bloom.Start).
+		Margin(1).
+		Transparent()
 }
 
-// manageBackendsModal lists every detected backend with its ignored state, so
-// the user can opt one out of future checks (or back in).
-func (m Model) manageBackendsModal() string {
-	body := []string{
-		titleStyle.Render("Manage backends"),
-		"",
-		dimStyle.Render("Ignored backends are never checked and never get a panel."),
-		"",
-	}
-	if len(m.allNames) == 0 {
-		body = append(body, dimStyle.Render("No backends detected."))
-	}
-	for i, name := range m.allNames {
-		cursor := "  "
-		if i == m.manageCursor {
-			cursor = renderedCursor
-		}
-		mark := "[ ] "
-		status := ""
-		if m.cfg.IsIgnored(name) {
-			mark = "[x] "
-			status = dimStyle.Render(" (ignored)")
-		}
-		body = append(body, cursor+mark+m.sourceLabel(name)+status)
-	}
-	body = append(body, "", helpRow(m.width, m.keys.manageHelp()))
-
-	content := lipgloss.JoinVertical(lipgloss.Left, body...)
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(colAccent)).
-		Padding(1, 3).
-		Render(content)
-}
-
-// installModal is the confirmation box for installing just the hovered
-// package.
-func (m Model) installModal() string {
-	body := []string{titleStyle.Render("Install this package?") + m.dryRunBadge(), ""}
-	if m.installTarget == nil {
-		body = append(body, dimStyle.Render("Nothing selected."))
-	} else {
-		t := m.installTarget
-		u := t.update
-		line := fmt.Sprintf("%s  %s",
-			padRight(m.sourceLabel(t.source), 12),
-			u.Name)
-		body = append(body, line)
-		ver := fmt.Sprintf("%s → %s", displayVersion(u.CurrentVersion), displayVersion(u.NewVersion))
-		if u.SizeBytes > 0 {
-			ver += dimStyle.Render(sep + formatBytes(u.SizeBytes) + " to download")
-		}
-		body = append(body, dimStyle.Render(ver))
-	}
-	body = append(body, m.planLines()...)
-	body = append(body, "", helpRow(m.width, m.keys.confirmInstallHelp()))
-
-	content := lipgloss.JoinVertical(lipgloss.Left, body...)
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(colAccent)).
-		Padding(1, 3).
-		Render(content)
-}
-
-// planLines renders the confirm modals' Plan section: a spinner while plans
-// resolve, then any backend Notes. Returns nil when there's nothing to show,
-// so callers can append it unconditionally.
-func (m Model) planLines() []string {
+// planNoteNodes returns the Plan section nodes for review/install modals:
+// either a busy spinner while resolving or wrapped yellow warning notes.
+func (m *Model) planNoteNodes() []bloom.Child {
 	if m.planning {
-		return []string{"", dimStyle.Render(m.spin() + " resolving dependencies…")}
+		return []bloom.Child{
+			bloom.Fixed(1, nil),
+			bloom.Auto(bloom.Text(m.spin() + " resolving dependencies…").Style(dimStyle)),
+		}
 	}
 	var notes []string
 	for _, s := range m.panelSources() {
@@ -161,26 +92,22 @@ func (m Model) planLines() []string {
 	if len(notes) == 0 {
 		return nil
 	}
-	// Notes (e.g. npm's root-owned-prefix warning) can be long; wrap them so the
-	// box doesn't grow past the terminal edge.
-	maxW := min(modalNoteWidth, max(m.width-8, 20))
-	out := []string{""}
+	maxW := min(modalNoteWidth, max(m.width-12, 24))
+	out := []bloom.Child{bloom.Fixed(1, nil)}
 	for _, n := range notes {
 		for _, line := range wrapLines(n, maxW) {
-			out = append(out, pinStyle.Render(line))
+			out = append(out, bloom.Auto(bloom.Text(line).Style(pinStyle)))
 		}
 	}
 	return out
 }
 
-// modalNoteWidth is the wrap width for review/install modal Notes.
-const modalNoteWidth = 60
-
-// reviewModal is the apply confirmation box: per-backend counts and a total.
-func (m Model) reviewModal() string {
+// reviewModalLayer builds the apply confirmation modal with per-backend counts,
+// total download size, resolved plan notes, and clickable action buttons.
+func (m *Model) reviewModalLayer() bloom.LayerNode {
 	sel := m.selectionByBackend()
 
-	var rows []string
+	var rows []bloom.Child
 	total := 0
 	var totalBytes int64
 	for _, s := range m.panelSources() {
@@ -201,29 +128,187 @@ func (m Model) reviewModal() string {
 		if bytes > 0 {
 			line += dimStyle.Render(padLeft(formatBytes(bytes), 9))
 		}
-		rows = append(rows, line)
+		rows = append(rows, bloom.Auto(bloom.Text(line).NoWrap()))
 	}
 
-	body := []string{titleStyle.Render("Apply updates?") + m.dryRunBadge(), ""}
+	title := "Apply updates?"
+	if m.dryRun {
+		title += " · DRY RUN"
+	}
+
+	children := []bloom.Child{}
 	if total == 0 {
-		body = append(body, dimStyle.Render("Nothing selected."))
+		children = append(children, bloom.Auto(bloom.Text("Nothing selected.").Style(dimStyle)))
 	} else {
-		body = append(body, rows...)
+		children = append(children, rows...)
 		summary := fmt.Sprintf("%s across %d package manager%s",
 			okStyle.Render(fmt.Sprintf("%d package%s", total, plural(total))),
 			len(rows), plural(len(rows)))
 		if totalBytes > 0 {
 			summary += dimStyle.Render(sep + formatBytes(totalBytes) + " to download")
 		}
-		body = append(body, "", summary)
+		children = append(children, bloom.Fixed(1, nil), bloom.Auto(bloom.Text(summary).NoWrap()))
 	}
-	body = append(body, m.planLines()...)
-	body = append(body, "", helpRow(m.width, m.keys.reviewingHelp()))
+	children = append(children, m.planNoteNodes()...)
 
-	content := lipgloss.JoinVertical(lipgloss.Left, body...)
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(colAccent)).
-		Padding(1, 3).
-		Render(content)
+	dryLabel := "dry-run: off"
+	if m.dryRun {
+		dryLabel = "dry-run: on"
+	}
+	actions := bloom.Row(
+		m.modalButton(idBtnApply, "Apply", true, func() tea.Cmd {
+			_, cmd := m.beginApply()
+			return cmd
+		}),
+		m.modalButton(idBtnDryRun, dryLabel, false, func() tea.Cmd {
+			m.dryRun = !m.dryRun
+			return nil
+		}),
+		m.modalButton(idBtnCancel, "Cancel", false, func() tea.Cmd {
+			m.closeActiveModal()
+			return nil
+		}),
+	).Gap(1)
+
+	children = append(children,
+		bloom.Fixed(1, nil),
+		bloom.Auto(actions),
+		bloom.Fixed(1, nil),
+		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.reviewingHelp())).NoWrap()),
+	)
+
+	return m.modalLayer(idModalReview, title, bloom.Column(children...))
+}
+
+// installModalLayer builds the single-package install confirmation modal.
+func (m *Model) installModalLayer() bloom.LayerNode {
+	title := "Install this package?"
+	if m.dryRun {
+		title += " · DRY RUN"
+	}
+
+	children := []bloom.Child{}
+	if m.installTarget == nil {
+		children = append(children, bloom.Auto(bloom.Text("Nothing selected.").Style(dimStyle)))
+	} else {
+		t := m.installTarget
+		u := t.update
+		line := fmt.Sprintf("%s  %s", padRight(m.sourceLabel(t.source), 12), u.Name)
+		children = append(children, bloom.Auto(bloom.Text(line).NoWrap()))
+		ver := fmt.Sprintf("%s → %s", displayVersion(u.CurrentVersion), displayVersion(u.NewVersion))
+		if u.SizeBytes > 0 {
+			ver += sep + formatBytes(u.SizeBytes) + " to download"
+		}
+		children = append(children, bloom.Auto(bloom.Text(ver).Style(dimStyle)))
+	}
+	children = append(children, m.planNoteNodes()...)
+
+	dryLabel := "dry-run: off"
+	if m.dryRun {
+		dryLabel = "dry-run: on"
+	}
+	actions := bloom.Row(
+		m.modalButton(idBtnApply, "Install", true, func() tea.Cmd {
+			_, cmd := m.beginApply()
+			return cmd
+		}),
+		m.modalButton(idBtnDryRun, dryLabel, false, func() tea.Cmd {
+			m.dryRun = !m.dryRun
+			return nil
+		}),
+		m.modalButton(idBtnCancel, "Cancel", false, func() tea.Cmd {
+			m.closeActiveModal()
+			return nil
+		}),
+	).Gap(1)
+
+	children = append(children,
+		bloom.Fixed(1, nil),
+		bloom.Auto(actions),
+		bloom.Fixed(1, nil),
+		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.confirmInstallHelp())).NoWrap()),
+	)
+
+	return m.modalLayer(idModalInstall, title, bloom.Column(children...))
+}
+
+// brewAskModalLayer offers to answer brew's per-install confirmations on the
+// user's behalf — once, or permanently via config.
+func (m *Model) brewAskModalLayer() bloom.LayerNode {
+	actions := bloom.Row(
+		m.modalButton(idBtnApply, "Yes, once", true, func() tea.Cmd {
+			m.brewSkipAsk = true
+			_, cmd := m.startApply()
+			return cmd
+		}),
+		m.modalButton(idBtnAlways, "Always", false, func() tea.Cmd {
+			m.brewSkipAsk = true
+			m.cfg.BrewAutoConfirm = true
+			_, cmd := m.startApply()
+			return tea.Batch(cmd, saveConfigCmd(m.cfg))
+		}),
+		m.modalButton(idBtnCancel, "Cancel", false, func() tea.Cmd {
+			m.closeActiveModal()
+			return nil
+		}),
+	).Gap(1)
+
+	body := bloom.Column(
+		bloom.Auto(bloom.Text("Homebrew normally asks you to confirm each install or").Style(dimStyle)),
+		bloom.Auto(bloom.Text("upgrade. You already reviewed this selection with spruce —").Style(dimStyle)),
+		bloom.Auto(bloom.Text("should spruce answer yes on your behalf?").Style(dimStyle)),
+		bloom.Fixed(1, nil),
+		bloom.Auto(actions),
+		bloom.Fixed(1, nil),
+		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.brewAskHelp())).NoWrap()),
+	)
+	return m.modalLayer(idModalBrewAsk, "Homebrew wants to confirm installs", body)
+}
+
+// manageBackendsModalLayer lists every detected backend with its ignored state,
+// allowing both keyboard and click toggling.
+func (m *Model) manageBackendsModalLayer() bloom.LayerNode {
+	children := []bloom.Child{
+		bloom.Auto(bloom.Text("Ignored backends are never checked and never get a panel.").Style(dimStyle)),
+		bloom.Fixed(1, nil),
+	}
+	if len(m.allNames) == 0 {
+		children = append(children, bloom.Auto(bloom.Text("No backends detected.").Style(dimStyle)))
+	}
+	for i, name := range m.allNames {
+		idx, backendName := i, name
+		cursor := "  "
+		if idx == m.manageCursor {
+			cursor = renderedCursor
+		}
+		mark := "[ ] "
+		status := ""
+		if m.cfg.IsIgnored(backendName) {
+			mark = "[x] "
+			status = dimStyle.Render(" (ignored)")
+		}
+		line := cursor + mark + m.sourceLabel(backendName) + status
+		children = append(children, bloom.Auto(
+			bloom.Text(line).NoWrap().HoverStyle(rowHoverStyle).On(on.Click(func() tea.Cmd {
+				m.manageCursor = idx
+				return m.toggleIgnored(backendName)
+			})),
+		))
+	}
+
+	actions := bloom.Row(
+		m.modalButton(idBtnClose, "Done", true, func() tea.Cmd {
+			m.closeActiveModal()
+			return nil
+		}),
+	)
+
+	children = append(children,
+		bloom.Fixed(1, nil),
+		bloom.Auto(actions),
+		bloom.Fixed(1, nil),
+		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.manageHelp())).NoWrap()),
+	)
+
+	return m.modalLayer(idModalManage, "Manage backends", bloom.Column(children...))
 }
