@@ -1,46 +1,42 @@
 package tui
 
 import (
-	"fmt"
-	"math"
-	"strings"
-
-	"charm.land/lipgloss/v2"
-	colorful "github.com/lucasb-eyer/go-colorful"
+	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/anim"
 )
 
-// gradLUT precomputes SGR foreground escape sequences around gradPalette so
-// gradientBox avoids HCL blending and lipgloss style allocations every tick.
-const gradLUTLen = 256
-
-var gradLUT [gradLUTLen]string
-
-func init() {
-	for i := range gradLUTLen {
-		r, g, b := loopColor(float64(i) / float64(gradLUTLen)).RGB255()
-		gradLUT[i] = fmt.Sprintf("\x1b[38;2;%d;%d;%dm", r, g, b)
-	}
-}
-
-// selectAvailHeight is the height available to the panel grid, after the
-// status line and 3-row help footer below it.
-func (m Model) selectAvailHeight() int {
-	return max(m.height-4, 6)
-}
-
-// minStackPanelH is the floor a panel can shrink to: a border (2) plus a header
-// and one content row.
-const minStackPanelH = 4
+// minStackPanelH is the floor a Selecting panel can shrink to: top + bottom
+// border (with title on the top edge) plus one content row.
+const minStackPanelH = 3
 
 // minApplyPanelH is the floor an Applying-screen panel can shrink to: border
-// (2) + header + spacer + progress bar + one package row. Squeezing for the
-// activity log must never drop below renderApplyPanel's contentH>=3 threshold
-// for the progress bar, which carries the ETA/rate the log doesn't.
-const minApplyPanelH = 6
+// (2) + one package row + spacer + progress bar.
+const minApplyPanelH = 5
 
-// panelGutter is the blank left margin inside every panel. Content is sized to
-// innerW-panelGutter and then prefixed, keeping each line exactly innerW wide.
-const panelGutter = 1
+// minLogBandH is the activity log tile's minimum: border (2) + one log line.
+const minLogBandH = 3
+
+// panelFrameH is the vertical chrome of a bordered panel (top + bottom border,
+// since panel titles sit on the top border edge via Box.Edge).
+const panelFrameH = 2
+
+// panelFrameW is the horizontal chrome of a bordered panel: border (2) +
+// Padding(0, 1) (2).
+const panelFrameW = 4
+
+// minColW is the narrowest readable column; below it the layout collapses to
+// fewer columns. colGap is the blank column between adjacent columns.
+const (
+	minColW = 64
+	colGap  = 1
+)
+
+// selectAvailHeight is the approximate height available to the panel grid for
+// callers outside View (tests, fallback page-step math). Inside View, Bloom's
+// LayoutFunc reads the exact ctx.Height().
+func (m *Model) selectAvailHeight() int {
+	return max(m.height-4, 6)
+}
 
 // panelLayout returns each panel's bordered height, sized to its content. On
 // overflow the tallest panel (the system list) drains to floor first, so it
@@ -50,7 +46,7 @@ func panelLayout(content []int, availH, floor int) []int {
 	naturals := make([]int, len(content))
 	floors := make([]int, len(content))
 	for i, c := range content {
-		naturals[i] = max(c+3, floor) // 2 border + 1 header + content
+		naturals[i] = max(c+panelFrameH, floor)
 		heights[i] = naturals[i]
 		floors[i] = floor
 	}
@@ -85,13 +81,6 @@ func shrinkToFit(heights, naturals, floors []int, availH int) []int {
 	return heights
 }
 
-// minColW is the narrowest readable column; below it the layout collapses to
-// fewer columns. colGap is the blank column between adjacent columns.
-const (
-	minColW = 64
-	colGap  = 1
-)
-
 // panelBox is one backend's computed placement: bordered size and its 1-based
 // number badge (position in panels() order).
 type panelBox struct {
@@ -105,12 +94,12 @@ type column struct {
 	boxes []panelBox
 }
 
-// naturalsOf is each panel's natural bordered height (content + border +
-// header), floored at floor.
+// naturalsOf is each panel's natural bordered height (content + border),
+// floored at floor.
 func naturalsOf(content []int, floor int) []int {
 	n := make([]int, len(content))
 	for i, c := range content {
-		n[i] = max(c+3, floor)
+		n[i] = max(c+panelFrameH, floor)
 	}
 	return n
 }
@@ -135,23 +124,15 @@ func flowColumns(naturals []int, headerH, availH, maxCols int) [][]int {
 	return members
 }
 
-// columnLayout flows panels into the fewest columns (up to what the width
+// columnLayoutIn flows panels into the fewest columns (up to what fullW
 // allows) that place every panel without spilling. remeasure, when non-nil,
-// recomputes content-line counts once the column width is known (apply panels
-// wrap error text to it). packAvailH decides where columns break, as if the
-// grid owned the whole terminal; fitAvailH is the budget each column's panels
-// then shrink to. Reserving room (the Applying screen's log tile) via a smaller
-// fitAvailH squeezes panel heights without changing which column a panel lands
-// in.
-func (m Model) columnLayout(sources []string, content []int, packAvailH, fitAvailH, floor int, remeasure func(colW int) []int) []column {
-	fullW := m.width
+// recomputes content-line counts once the column width is known.
+func (m *Model) columnLayoutIn(sources []string, content []int, fullW, packAvailH, fitAvailH, floor int, remeasure func(colW int) []int) []column {
 	if fullW <= 0 {
 		fullW = 80
 	}
 	maxCols := clampInt((fullW+colGap)/(minColW+colGap), 1, max(len(sources), 1))
 
-	// Width (and so header height and remeasured content) depends on the column
-	// count, so each try reflows from scratch.
 	var colW, headerH int
 	var members [][]int
 	for cols := 1; cols <= maxCols; cols++ {
@@ -188,34 +169,33 @@ func (m Model) columnLayout(sources []string, content []int, packAvailH, fitAvai
 	return columns
 }
 
-// selectLayout is the column layout for the Selecting screen.
-func (m Model) selectLayout() []column {
-	return m.selectLayoutWith(m.panels(), m.rowsBySource())
+// selectLayout is the column layout for the Selecting screen at the model's
+// current terminal dimensions.
+func (m *Model) selectLayout() []column {
+	return m.selectLayoutIn(m.panels(), m.rowsBySource(), m.width, m.selectAvailHeight())
 }
 
-func (m Model) selectLayoutWith(ps []string, bySource map[string][]row) []column {
-	avail := m.selectAvailHeight()
-	return m.columnLayout(ps, m.panelContentLinesWith(ps, bySource), avail, avail, minStackPanelH, nil)
+func (m *Model) selectLayoutIn(ps []string, bySource map[string][]row, fullW, availH int) []column {
+	return m.columnLayoutIn(ps, m.panelContentLinesWith(ps, bySource), fullW, availH, availH, minStackPanelH, nil)
 }
 
 // applyLayout is the column layout for the Applying screen, with the activity
-// log tiled in as one more box (see applyGrid).
-func (m Model) applyLayout() []column {
-	cols, _ := m.applyGrid()
+// log tiled in as one more box.
+func (m *Model) applyLayout() []column {
+	cols, _ := m.applyGridIn(m.width, m.selectAvailHeight())
 	return cols
 }
 
-// applyLayoutFit is applyLayout's packing for a given fit-height budget. A
-// normal panel reserves two lines for the spacer + progress bar; a failed one
-// renders no bar and grows to fit its wrapped error instead.
-func (m Model) applyLayoutFit(fitAvailH int) []column {
+// applyLayoutFitIn is applyLayout's packing for a given rectangle and
+// fit-height budget.
+func (m *Model) applyLayoutFitIn(fullW, packAvailH, fitAvailH int) []column {
 	srcs := m.appliedSources()
 	base := make([]int, len(srcs))
 	for i, s := range srcs {
 		base[i] = max(len(m.applying[s]), 1)
 	}
-	return m.columnLayout(srcs, base, m.selectAvailHeight(), fitAvailH, minApplyPanelH, func(colW int) []int {
-		errW := max(colW-2-panelGutter, 4)
+	return m.columnLayoutIn(srcs, base, fullW, packAvailH, fitAvailH, minApplyPanelH, func(colW int) []int {
+		errW := max(colW-panelFrameW, 4)
 		content := make([]int, len(srcs))
 		for i, s := range srcs {
 			if st := m.progress[s]; st != nil && st.failed && st.errText != "" {
@@ -233,7 +213,7 @@ func (m Model) applyLayoutFit(fitAvailH int) []column {
 const logSrc = "\x00log"
 
 // columnHeights is each column's height, including column 0's header.
-func (m Model) columnHeights(cols []column) []int {
+func (m *Model) columnHeights(cols []column) []int {
 	hs := make([]int, len(cols))
 	for c, col := range cols {
 		for _, b := range col.boxes {
@@ -246,26 +226,16 @@ func (m Model) columnHeights(cols []column) []int {
 	return hs
 }
 
-// minLogBandH is the activity log tile's minimum: border + header + one line.
-// Deliberately thin — any more would eat package rows the grid needs more.
-const minLogBandH = 4
-
-// applyGrid returns the Applying screen's layout with the activity log tiled
+// applyGridIn returns the Applying screen's layout with the activity log tiled
 // into the column with the most room left, and the log's visible line count
-// (-1 if it didn't fit). The column count always comes from the full height,
-// so the log never forces extra, narrower columns; when no column has
-// minLogBandH spare, the host column's panels are squeezed to make room. A
-// terminal too short for that gets no log rather than overflowing.
-func (m Model) applyGrid() ([]column, int) {
-	full := m.selectAvailHeight()
-	whole := m.applyLayoutFit(full)
-	if cols, h := m.tileLog(whole, full); h >= 0 {
+// (-1 if it didn't fit).
+func (m *Model) applyGridIn(fullW, availH int) ([]column, int) {
+	whole := m.applyLayoutFitIn(fullW, availH, availH)
+	if cols, h := m.tileLog(whole, availH); h >= 0 {
 		return cols, h
 	}
-	// Column membership doesn't depend on the fit height, so only the log's
-	// host column stays squeezed; the rest get their full height back.
-	squeezed := m.applyLayoutFit(max(full-minLogBandH, 0))
-	cols, h := m.tileLog(squeezed, full)
+	squeezed := m.applyLayoutFitIn(fullW, availH, max(availH-minLogBandH, 0))
+	cols, h := m.tileLog(squeezed, availH)
 	if h < 0 {
 		return whole, -1
 	}
@@ -278,10 +248,8 @@ func (m Model) applyGrid() ([]column, int) {
 }
 
 // tileLog appends the log's box to the column with the most room left within
-// availH (rightmost on a tie, away from the header), sized to fill it. Returns
-// the log's visible line count, or cols untouched and -1 when no column has
-// minLogBandH to spare.
-func (m Model) tileLog(cols []column, availH int) ([]column, int) {
+// availH (rightmost on a tie, away from the header), sized to fill it.
+func (m *Model) tileLog(cols []column, availH int) ([]column, int) {
 	best, room := -1, 0
 	for c, h := range m.columnHeights(cols) {
 		if left := availH - h; left >= minLogBandH && left >= room {
@@ -295,20 +263,17 @@ func (m Model) tileLog(cols []column, availH int) ([]column, int) {
 	col.boxes = append(col.boxes[:len(col.boxes):len(col.boxes)],
 		panelBox{src: logSrc, w: col.boxes[0].w, h: room})
 	cols[best] = col
-	return cols, room - 3 // 2 border + 1 header
+	return cols, room - panelFrameH
 }
 
 // logPanelContentHeight is how many log lines are visible (-1 hides the log).
-// Shared by the renderer and the scroll handler so scrolling never outruns
-// what's drawn.
-func (m Model) logPanelContentHeight() int {
-	_, h := m.applyGrid()
+func (m *Model) logPanelContentHeight() int {
+	_, h := m.applyGridIn(m.width, m.selectAvailHeight())
 	return h
 }
 
-// currentLayout is the active screen's layout, so table sizing matches what
-// the view renders.
-func (m Model) currentLayout() []column {
+// currentLayout is the active screen's layout.
+func (m *Model) currentLayout() []column {
 	switch m.state {
 	case stateApplying, stateDone:
 		return m.applyLayout()
@@ -318,7 +283,7 @@ func (m Model) currentLayout() []column {
 }
 
 // panelBoxFor returns src's computed box in the current layout.
-func (m Model) panelBoxFor(src string) (panelBox, bool) {
+func (m *Model) panelBoxFor(src string) (panelBox, bool) {
 	for _, col := range m.currentLayout() {
 		for _, box := range col.boxes {
 			if box.src == src {
@@ -330,7 +295,7 @@ func (m Model) panelBoxFor(src string) (panelBox, bool) {
 }
 
 // panelWidth is the total (bordered) width src's panel gets in the layout.
-func (m Model) panelWidth(src string) int {
+func (m *Model) panelWidth(src string) int {
 	if box, ok := m.panelBoxFor(src); ok {
 		return box.w
 	}
@@ -338,7 +303,7 @@ func (m Model) panelWidth(src string) int {
 }
 
 // panelTotalHeight is the bordered height of src's panel.
-func (m Model) panelTotalHeight(src string) int {
+func (m *Model) panelTotalHeight(src string) int {
 	if box, ok := m.panelBoxFor(src); ok {
 		return box.h
 	}
@@ -346,9 +311,8 @@ func (m Model) panelTotalHeight(src string) int {
 }
 
 // panelContentLinesWith is how many content lines each panel wants, excluding
-// border and header: its update count, or 1 for a checking, errored, or
-// up-to-date panel.
-func (m Model) panelContentLinesWith(ps []string, bySource map[string][]row) []int {
+// border: its update count, or 1 for a checking, errored, or up-to-date panel.
+func (m *Model) panelContentLinesWith(ps []string, bySource map[string][]row) []int {
 	out := make([]int, len(ps))
 	for i, s := range ps {
 		_, errored := m.errs[s]
@@ -362,208 +326,40 @@ func (m Model) panelContentLinesWith(ps []string, bySource map[string][]row) []i
 	return out
 }
 
-// panelRows splits a panel's content area (header excluded) into row capacity
-// and whether the scroll status line is shown — only when the list overflows
-// and at least one row still fits beside it.
-func panelRows(rowCount, contentH int) (rowCap int, showStatus bool) {
-	if rowCount > contentH && contentH >= 2 {
-		return contentH - 1, true
-	}
-	return contentH, false
-}
-
-// panelRowsFor is panelRows for src's panel, mirroring renderPanel's
-// accounting.
-func (m Model) panelRowsFor(src string) (rowCap int, showStatus bool) {
-	innerH := max(m.panelTotalHeight(src)-2, 1)
-	contentH := max(innerH-1, 1)
-	return panelRows(len(m.sourceRows(src)), contentH)
-}
-
-// drawBox wraps pre-padded content lines (each innerW wide) in a solid border
-// without re-measuring every rune of the body via lipgloss.Style.Render.
-func drawBox(content []string, innerW int, border lipgloss.Border, fg string) string {
-	style := lipgloss.NewStyle().Foreground(lipgloss.Color(fg))
-	horiz := strings.Repeat(border.Top, innerW)
-	top := style.Render(border.TopLeft + horiz + border.TopRight)
-	bot := style.Render(border.BottomLeft + horiz + border.BottomRight)
-	side := style.Render(border.Left)
-
-	var b strings.Builder
-	b.Grow(len(top) + len(bot) + len(content)*(innerW+len(side)*2+4))
-	b.WriteString(top)
-	b.WriteByte('\n')
-	for _, ln := range content {
-		b.WriteString(side)
-		b.WriteString(ln)
-		b.WriteString(side)
-		b.WriteByte('\n')
-	}
-	b.WriteString(bot)
-	return b.String()
-}
-
-// solidBox borders content in the backend's color: full color and a thick
-// border when focused, dimmed and rounded otherwise. No color falls back to
-// the accent (focused) or dim (unfocused).
-func solidBox(content []string, innerW int, focused bool, color string) string {
-	switch {
-	case focused && color != "":
-		return drawBox(content, innerW, lipgloss.ThickBorder(), color)
-	case focused:
-		return drawBox(content, innerW, lipgloss.ThickBorder(), colAccent)
-	case color != "":
-		return drawBox(content, innerW, lipgloss.RoundedBorder(), dimColor(color))
-	default:
-		return drawBox(content, innerW, lipgloss.RoundedBorder(), dimBorder)
-	}
-}
-
-// dimColor mutes a hex color mostly via saturation, only lightly darkening, so
-// the hue stays identifiable. An unparseable color is returned unchanged.
-func dimColor(hex string) string {
-	c, err := colorful.Hex(hex)
-	if err != nil {
-		return hex
-	}
-	h, s, l := c.Hsl()
-	return colorful.Hsl(h, s*0.5, l*0.85).Clamped().Hex()
-}
-
-// renderColumns joins the columns side by side, top-aligned, with header (when
-// non-empty) stacked above column 0. Boxes in each column already share an
-// exact bordered width, so joining directly avoids full-screen grapheme scans.
-func (m Model) renderColumns(cols []column, header string, render func(box panelBox) string) string {
+// buildColumnsNode turns the computed column flow into a Bloom Row of Columns,
+// placing header above column 0 and animating each panel slot with a spring.
+func buildColumnsNode(
+	cols []column,
+	header bloom.Child,
+	render func(box panelBox) bloom.Child,
+	slotID func(src string) bloom.ID,
+) bloom.Child {
 	if len(cols) == 0 {
 		return header
 	}
-	colStrings := make([]string, len(cols))
+	colNodes := make([]bloom.Child, len(cols))
 	for ci, col := range cols {
-		boxes := make([]string, 0, len(col.boxes)+1)
-		if ci == 0 && header != "" {
-			boxes = append(boxes, header)
+		slots := make([]bloom.Child, 0, len(col.boxes)+1)
+		if ci == 0 && header != nil {
+			slots = append(slots, bloom.Auto(header).ID(idHeader))
 		}
-		for _, b := range col.boxes {
-			boxes = append(boxes, render(b))
-		}
-		colStrings[ci] = strings.Join(boxes, "\n")
-	}
-	if len(colStrings) == 1 {
-		return colStrings[0]
-	}
-
-	colLines := make([][]string, len(colStrings))
-	colPad := make([]string, len(colStrings))
-	maxH := 0
-	for ci, s := range colStrings {
-		lns := strings.Split(s, "\n")
-		colLines[ci] = lns
-		if len(lns) > maxH {
-			maxH = len(lns)
-		}
-		if len(lns) > 0 {
-			colPad[ci] = strings.Repeat(" ", lipgloss.Width(lns[0]))
-		}
-	}
-
-	gapCol := strings.Repeat(" ", colGap)
-	var b strings.Builder
-	for r := range maxH {
-		if r > 0 {
-			b.WriteByte('\n')
-		}
-		for ci, lns := range colLines {
-			if ci > 0 {
-				b.WriteString(gapCol)
-			}
-			if r < len(lns) {
-				b.WriteString(lns[r])
+		for _, box := range col.boxes {
+			child := render(box)
+			var slot bloom.SlotNode
+			if box.src == logSrc {
+				slot = bloom.Fill(child).Min(minLogBandH)
 			} else {
-				b.WriteString(colPad[ci])
+				slot = bloom.Fixed(box.h, child)
 			}
+			if slotID != nil {
+				slot = slot.ID(slotID(box.src)).Animate(anim.Spring(18, 1))
+			}
+			slots = append(slots, slot)
 		}
+		colNodes[ci] = bloom.Fill(bloom.Column(slots...))
 	}
-	return b.String()
-}
-
-// loopSGR looks up the precomputed ANSI foreground escape for position t.
-func loopSGR(t float64) string {
-	t -= math.Floor(t)
-	return gradLUT[int(t*gradLUTLen)%gradLUTLen]
-}
-
-// gradientBox wraps content (exactly innerH lines, each innerW wide) in a
-// rounded border whose color sweeps the palette around the perimeter. phase
-// (in palette loops) rotates it; advance it over time to animate.
-func gradientBox(content []string, innerW, innerH int, phase float64) string {
-	w, h := innerW+2, innerH+2
-	perim := float64(2*w + 2*(h-2))
-
-	var b strings.Builder
-	b.Grow(innerH*(innerW+48) + w*16)
-
-	writeHoriz := func(row int, left, mid, right rune) {
-		prev := ""
-		for col := range w {
-			sgr := loopSGR(float64(perimIndex(row, col, w, h))/perim - phase)
-			if sgr != prev {
-				b.WriteString(sgr)
-				prev = sgr
-			}
-			switch col {
-			case 0:
-				b.WriteRune(left)
-			case w - 1:
-				b.WriteRune(right)
-			default:
-				b.WriteRune(mid)
-			}
-		}
-		b.WriteString("\x1b[m")
+	if len(colNodes) == 1 {
+		return colNodes[0]
 	}
-
-	writeHoriz(0, '╭', '─', '╮')
-	b.WriteByte('\n')
-
-	for r := range innerH {
-		b.WriteString(loopSGR(float64(perimIndex(r+1, 0, w, h))/perim - phase))
-		b.WriteString("│\x1b[m")
-		b.WriteString(content[r])
-		b.WriteString(loopSGR(float64(perimIndex(r+1, w-1, w, h))/perim - phase))
-		b.WriteString("│\x1b[m\n")
-	}
-
-	writeHoriz(h-1, '╰', '─', '╯')
-	return b.String()
-}
-
-// perimIndex maps a border cell to its clockwise perimeter position from the
-// top-left corner.
-func perimIndex(row, col, w, h int) int {
-	switch {
-	case row == 0:
-		return col
-	case col == w-1: // corners are counted in top/bottom
-		return w + (row - 1)
-	case row == h-1:
-		return w + (h - 2) + (w - 1 - col)
-	default:
-		return 2*w + (h - 2) + ((h - 2) - row)
-	}
-}
-
-// loopColor samples the palette as a closed loop at fractional position t,
-// blending in HCL space for an even sweep.
-func loopColor(t float64) colorful.Color {
-	n := len(gradPalette)
-	t -= math.Floor(t)
-	x := t * float64(n)
-	i := int(x) % n
-	j := (i + 1) % n
-	return gradPalette[i].BlendHcl(gradPalette[j], x-math.Floor(x)).Clamped()
-}
-
-// solidBoxColor wraps content lines in a rounded border of the given color.
-func solidBoxColor(content []string, innerW int, color string) string {
-	return drawBox(content, innerW, lipgloss.RoundedBorder(), color)
+	return bloom.Row(colNodes...).Gap(colGap)
 }

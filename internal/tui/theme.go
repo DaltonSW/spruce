@@ -1,14 +1,16 @@
 package tui
 
 import (
+	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/fig"
+	"bloomfx.dev/bloom/fig/fonts"
 	"charm.land/lipgloss/v2"
 	colorful "github.com/lucasb-eyer/go-colorful"
-	"github.com/superstarryeyes/bit/ansifonts"
 )
 
 // Every color the UI uses. Base-16 ANSI codes rather than xterm-256 shades, so
-// the UI follows the user's terminal theme; gradPalette needs hex for
-// colorful.Hex.
+// the UI follows the user's terminal theme; gradient stops and background use
+// hex.
 const (
 	// ANSI 0-255 codes
 	colAccent = "13" // bright magenta: the primary accent
@@ -29,30 +31,6 @@ const (
 	background = "#121113"
 )
 
-// gradPalette is the loading border's cyclic color loop. A dim base dominates
-// so the accents read as a compact "comet" rather than a uniform glow.
-var gradPalette = []colorful.Color{
-	mustHex(dimBorder),
-	mustHex(dimBorder),
-	mustHex(dimBorder),
-	mustHex(dimBorder),
-	mustHex(dimBorder),
-	mustHex(dimBorder),
-	mustHex(dimBorder),
-	mustHex(gradientPrimary),
-	mustHex(gradientMiddle),
-	mustHex(gradientSecondary),
-	mustHex(dimBorder),
-}
-
-func mustHex(s string) colorful.Color {
-	c, err := colorful.Hex(s)
-	if err != nil {
-		panic(err)
-	}
-	return c
-}
-
 var (
 	titleStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
 	groupStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
@@ -66,6 +44,84 @@ var (
 	helpGroupStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colGroup))
 	barAccentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(colAccent))
 
+	rowHoverStyle = lipgloss.NewStyle().Background(lipgloss.Color("#221f26"))
+
+	headerBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(colAccent)).
+			Padding(0, 1)
+
+	modalBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(colAccent)).
+			Background(lipgloss.Color(background)).
+			Padding(1, 3)
+
+	toastBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(colPin)).
+			Background(lipgloss.Color(background)).
+			Padding(0, 1)
+
+	buttonStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colDim)).
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(dimBorder)).
+			Padding(0, 1)
+
+	buttonHoverStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colAccent)).
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color(colAccent)).
+				Padding(0, 1)
+
+	buttonFocusedStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color(colAccent)).
+				Border(lipgloss.ThickBorder()).
+				BorderForeground(lipgloss.Color(colAccent)).
+				Padding(0, 1)
+
+	buttonPrimaryStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color(colOk)).
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color(colOk)).
+				Padding(0, 1)
+
+	buttonPrimaryHoverStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color(colOk)).
+				Border(lipgloss.ThickBorder()).
+				BorderForeground(lipgloss.Color(colOk)).
+				Padding(0, 1)
+
+	chipStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colDim))
+
+	chipHoverStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(colAccent))
+
+	chipActiveStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(colPin))
+
+	scrollbarStyle = bloom.ScrollbarStyle{
+		ThumbStyle: dimStyle,
+	}
+
+	scrollbarHoverStyle = bloom.ScrollbarStyle{
+		Thumb:      "█",
+		ThumbStyle: barAccentStyle,
+	}
+
+	bannerPaint = fig.Gradient(
+		lipgloss.Color(gradientPrimary),
+		lipgloss.Color(gradientMiddle),
+		lipgloss.Color(gradientSecondary),
+	)
+
 	// Pre-rendered constant glyphs reused across every row.
 	renderedCursor = cursorStyle.Render("▶ ")
 	renderedCheck  = okStyle.Render("[x]")
@@ -75,36 +131,70 @@ var (
 	renderedRBrack = dimStyle.Render("]")
 )
 
-// 8bitfortress
-// bettervcr
-// boldpixels
-// digitaldisco
-// ember
-// lycheesoda
-// rockbox
-// snap
+// bannerFonts returns the FIGlet font fallback chain for the spruce wordmark.
+// Bloom picks the first font that fits the available column width.
+func bannerFonts() []*fig.Font {
+	return []*fig.Font{
+		fonts.Pagga(),
+		fonts.Future(),
+		fonts.Mini(),
+	}
+}
 
-const bannerFont = "bettervcr"
+// panelBoxStyle returns a Lip Gloss box style for a backend panel: thick and
+// full-color when focused, rounded and dimmed otherwise.
+func panelBoxStyle(focused bool, color string) lipgloss.Style {
+	switch {
+	case focused && color != "":
+		return lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder()).
+			BorderForeground(lipgloss.Color(color)).
+			Padding(0, 1)
+	case focused:
+		return lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder()).
+			BorderForeground(lipgloss.Color(colAccent)).
+			Padding(0, 1)
+	case color != "":
+		return lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(dimColor(color))).
+			Padding(0, 1)
+	default:
+		return lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(dimBorder)).
+			Padding(0, 1)
+	}
+}
 
-func getBannerOpts() ansifonts.RenderOptions {
-	opts := ansifonts.DefaultRenderOptions()
+// panelHoverBoxStyle highlights an unfocused panel's border on pointer hover.
+func panelHoverBoxStyle(color string) lipgloss.Style {
+	borderColor := colAccent
+	if color != "" {
+		borderColor = color
+	}
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(borderColor)).
+		Padding(0, 1)
+}
 
-	opts.TextColor = gradientPrimary
+// statusBoxStyle returns a rounded panel box style with the given border color.
+func statusBoxStyle(color string) lipgloss.Style {
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(color)).
+		Padding(0, 1)
+}
 
-	// Spacing
-	opts.CharSpacing = 2
-	opts.ScaleFactor = 0.5
-
-	// Gradient
-	opts.GradientColor = gradientSecondary
-	opts.UseGradient = true
-	opts.GradientDirection = ansifonts.LeftRight
-
-	// Shadow
-	opts.ShadowEnabled = true
-	opts.ShadowStyle = ansifonts.MediumShade
-	// opts.ShadowHorizontalOffset = 2
-	// opts.ShadowVerticalOffset = 2
-
-	return opts
+// dimColor mutes a hex color mostly via saturation, only lightly darkening, so
+// the hue stays identifiable. An unparseable color is returned unchanged.
+func dimColor(hex string) string {
+	c, err := colorful.Hex(hex)
+	if err != nil {
+		return hex
+	}
+	h, s, l := c.Hsl()
+	return colorful.Hsl(h, s*0.5, l*0.85).Clamped().Hex()
 }

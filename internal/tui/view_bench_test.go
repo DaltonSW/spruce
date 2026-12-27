@@ -16,7 +16,7 @@ func BenchmarkViewSelectingIdle(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_ = m.viewSelecting()
+		_ = m.renderCurrentView()
 	}
 }
 
@@ -32,7 +32,7 @@ func BenchmarkViewSelectingChecking(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		m.tick = i
-		_ = m.viewSelecting()
+		_ = m.renderCurrentView()
 	}
 }
 
@@ -76,6 +76,6 @@ func BenchmarkViewApplying(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		m.tick = i
-		_ = m.viewApplying()
+		_ = m.renderCurrentView()
 	}
 }

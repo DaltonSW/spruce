@@ -179,7 +179,7 @@ func TestActivityLogShowsRawOutputBeforeError(t *testing.T) {
 	m.applyEvent(core.ProgressEvent{Kind: core.EventLog, Source: "npm", Text: "npm error 423 Locked"})
 	m.applyEvent(core.ProgressEvent{Kind: core.EventError, Source: "npm", Text: "exit status 1"})
 
-	body := m.viewApplying()
+	body := m.renderCurrentView()
 	for _, want := range []string{"npm error code E423", "npm error 423 Locked", "exit status 1"} {
 		if !strings.Contains(normalize(body), normalize(want)) {
 			t.Fatalf("activity log missing %q:\n%s", want, body)
@@ -214,7 +214,7 @@ func TestActivityLogTilesIntoShortColumn(t *testing.T) {
 	if got := m.columnHeights(cols)[1]; got != m.selectAvailHeight() {
 		t.Errorf("log column height %d, want it filled to %d", got, m.selectAvailHeight())
 	}
-	if got, want := m.logPanelContentHeight(), last.h-3; got != want {
+	if got, want := m.logPanelContentHeight(), last.h-panelFrameH; got != want {
 		t.Errorf("logPanelContentHeight = %d, want %d", got, want)
 	}
 	for _, b := range cols[0].boxes {

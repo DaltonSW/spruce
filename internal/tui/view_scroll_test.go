@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"bloomfx.dev/bloom"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -14,24 +15,19 @@ import (
 )
 
 // gridModel builds a Selecting model with a large System backend plus a few
-// small ones. Height derives from the banner (which varies by font) so panels
-// always get the same room below the header.
+// small ones. Height derives from the banner so panels always get the same
+// room below the header.
 func gridModel(counts map[string]int) *Model {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateSelecting
 	m.width = 100
-	bh := 1
-	if len(bannerLines) > 0 && bannerWidth <= m.width {
-		bh = len(bannerLines)
-	}
-	bh += 2            // header border
-	m.height = bh + 23 // 8bitfortress: 9+23=32; ember: 11+23=34
+	m.height = m.headerHeight(m.width) + 23
 	for _, src := range []string{"system", "brew", "flatpak", "snap"} {
 		n, ok := counts[src]
 		if !ok {
-			continue // not discovered in this scenario
+			continue
 		}
-		m.discovered = append(m.discovered, src) // detected, even with 0 updates
+		m.discovered = append(m.discovered, src)
 		for i := range n {
 			u := core.Update{
 				Name:           fmt.Sprintf("%s-pkg-%03d", src, i),
@@ -48,14 +44,12 @@ func gridModel(counts map[string]int) *Model {
 }
 
 // Every backend panel must stay visible no matter where the cursor is in the
-// big System list — that's the whole point of the grid.
+// big System list.
 func TestPanelsAlwaysVisible(t *testing.T) {
 	m := gridModel(map[string]int{"system": 220, "brew": 6, "flatpak": 3, "snap": 2})
 
-	// Drive the System cursor to the bottom.
-	m.tableFor("system").GotoBottom()
-	m.syncTable("system")
-	body := m.viewSelecting()
+	m.setCursor("system", 219)
+	body := stripANSI(m.renderCurrentView())
 
 	for _, want := range []string{"SYSTEM", "BREW", "FLATPAK", "SNAP"} {
 		if !strings.Contains(body, want) {
@@ -70,9 +64,8 @@ func TestSelectingFitsTerminal(t *testing.T) {
 	m := gridModel(map[string]int{"system": 220, "brew": 6, "flatpak": 3, "snap": 2})
 
 	for _, cur := range []int{0, 100, 219} {
-		m.tableFor("system").SetCursor(cur)
-		m.syncTable("system")
-		full := m.viewSelecting() // header now tiles into the grid
+		m.setCursor("system", cur)
+		full := m.renderCurrentView()
 
 		lines := strings.Split(full, "\n")
 		if len(lines) > m.height {
@@ -89,9 +82,9 @@ func TestSelectingFitsTerminal(t *testing.T) {
 // panelLayout sizes each panel to its content; only when the naturals overflow
 // does the tallest (the big system list) shrink, leaving the small panels whole.
 func TestPanelLayoutContentSized(t *testing.T) {
-	// Everything fits: each panel is exactly border(2)+header(1)+content.
-	if got := panelLayout([]int{8, 1, 3}, 40, minStackPanelH); !equalInts(got, []int{11, 4, 6}) {
-		t.Errorf("fitting layout = %v, want [11 4 6]", got)
+	// Everything fits: each panel is exactly border(2)+content (title sits on top edge).
+	if got := panelLayout([]int{8, 1, 3}, 40, minStackPanelH); !equalInts(got, []int{10, 3, 5}) {
+		t.Errorf("fitting layout = %v, want [10 3 5]", got)
 	}
 
 	// Overflow: small panels stay at their natural height, the big one absorbs
@@ -100,21 +93,21 @@ func TestPanelLayoutContentSized(t *testing.T) {
 	if sum(got) != 30 {
 		t.Errorf("overflow layout %v sums to %d, want 30", got, sum(got))
 	}
-	if got[1] != 4 || got[2] != 7 {
-		t.Errorf("small panels shrank: got %v, want brew=4 flatpak=7", got)
+	if got[1] != 3 || got[2] != 6 {
+		t.Errorf("small panels shrank: got %v, want brew=3 flatpak=6", got)
 	}
 	if got[0] <= got[2] {
 		t.Errorf("system panel %d should still be the tallest in %v", got[0], got)
 	}
 
 	// Tight fit: system drains to the floor first, so an 8-update backend keeps
-	// its full 11 lines even when system shrinks below it.
-	tight := panelLayout([]int{100, 8}, 20, minStackPanelH)
-	if sum(tight) != 20 {
-		t.Errorf("tight layout %v sums to %d, want 20", tight, sum(tight))
+	// its full 10 lines even when system shrinks below it.
+	tight := panelLayout([]int{100, 8}, 18, minStackPanelH)
+	if sum(tight) != 18 {
+		t.Errorf("tight layout %v sums to %d, want 18", tight, sum(tight))
 	}
-	if tight[1] != 11 {
-		t.Errorf("small panel should stay whole at 11, got %v", tight)
+	if tight[1] != 10 {
+		t.Errorf("small panel should stay whole at 10, got %v", tight)
 	}
 	if tight[0] >= tight[1] {
 		t.Errorf("system should shrink below the whole small panel, got %v", tight)
@@ -145,11 +138,10 @@ func equalInts(a, b []int) bool {
 // every panel visible, and navigation stays panel-local.
 func TestStackedLayout(t *testing.T) {
 	m := gridModel(map[string]int{"system": 220, "brew": 6, "flatpak": 3, "snap": 2})
-	// Resize through Update so the help footer width is set like the real app.
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 40})
 	m = updated.(*Model)
 
-	full := m.viewSelecting()
+	full := m.renderCurrentView()
 	lines := strings.Split(full, "\n")
 	if len(lines) > m.height {
 		t.Errorf("%d lines exceeds height %d", len(lines), m.height)
@@ -159,28 +151,26 @@ func TestStackedLayout(t *testing.T) {
 			t.Errorf("line %d width %d exceeds %d: %q", i, w, m.width, ln)
 		}
 	}
+	plain := stripANSI(full)
 	for _, want := range []string{"SYSTEM", "BREW", "FLATPAK", "SNAP"} {
-		if !strings.Contains(full, want) {
-			t.Errorf("panel %q not visible in stacked layout:\n%s", want, full)
+		if !strings.Contains(plain, want) {
+			t.Errorf("panel %q not visible in stacked layout:\n%s", want, plain)
 		}
 	}
 
 	// Navigation is panel-local: moving down past the end of the system list must
 	// NOT leave the system panel — the cursor sticks and Tab is how you switch.
-	m.focus = 0
-	sys := m.tableFor("system")
-	sys.GotoBottom()
-	bottom := sys.Cursor()
-	sys.MoveDown(1)
+	m.setFocus(0)
+	m.setCursor("system", 219)
+	m.moveCursor(1)
 	if m.focus != 0 {
 		t.Errorf("focus should stay on the system panel; navigation is panel-local")
 	}
-	if sys.Cursor() != bottom {
-		t.Errorf("cursor should stick at the last row, got %d want %d", sys.Cursor(), bottom)
+	if m.cursors["system"] != 219 {
+		t.Errorf("cursor should stick at the last row, got %d want 219", m.cursors["system"])
 	}
 
 	// Tab advances focus to the next panel.
-	m.setFocus(0)
 	tm2, _ := m.keySelecting(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = tm2.(*Model)
 	if m.focus != 1 {
@@ -196,7 +186,7 @@ func TestEmptyBackendShowsPanel(t *testing.T) {
 	if got := len(m.panels()); got != 3 {
 		t.Fatalf("expected 3 panels (incl. empty snap), got %d", got)
 	}
-	body := m.viewSelecting()
+	body := stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "SNAP") {
 		t.Errorf("empty backend panel missing:\n%s", body)
 	}
@@ -209,16 +199,16 @@ func TestEmptyBackendShowsPanel(t *testing.T) {
 type fakeBackend struct{ name string }
 
 func (f fakeBackend) Name() string    { return f.name }
-func (fakeBackend) Icon() string      { return "" }
-func (fakeBackend) Color() string     { return "" }
+func (f fakeBackend) Icon() string    { return "" }
+func (f fakeBackend) Color() string   { return "" }
 func (f fakeBackend) Available() bool { return true }
-func (fakeBackend) Check(context.Context) ([]core.Update, error) {
+func (f fakeBackend) Check(context.Context) ([]core.Update, error) {
 	return nil, nil
 }
-func (fakeBackend) Plan(context.Context, []core.Update) (core.Plan, error) {
+func (f fakeBackend) Plan(context.Context, []core.Update) (core.Plan, error) {
 	return core.Plan{}, nil
 }
-func (fakeBackend) Apply(context.Context, core.Plan) (<-chan core.ProgressEvent, error) {
+func (f fakeBackend) Apply(context.Context, core.Plan) (<-chan core.ProgressEvent, error) {
 	return nil, nil
 }
 
@@ -235,7 +225,7 @@ func TestStreamingDiscovery(t *testing.T) {
 	if m.state != stateSelecting {
 		t.Fatalf("expected stateSelecting after availableMsg, got %v", m.state)
 	}
-	body := m.viewSelecting()
+	body := stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "SYSTEM") || !strings.Contains(body, "BREW") {
 		t.Fatalf("both panels should show immediately:\n%s", body)
 	}
@@ -243,7 +233,6 @@ func TestStreamingDiscovery(t *testing.T) {
 		t.Errorf("panels should show a checking spinner while pending:\n%s", body)
 	}
 
-	// brew reports two updates; its panel should fill in, system still checking.
 	res := checkResult{
 		Backend: fakeBackend{"brew"},
 		Updates: []core.Update{
@@ -260,14 +249,14 @@ func TestStreamingDiscovery(t *testing.T) {
 	if !m.checking["system"] {
 		t.Error("system should still be checking")
 	}
-	body = m.viewSelecting()
+	body = stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "ripgrep") {
 		t.Errorf("brew's updates should have popped in:\n%s", body)
 	}
 }
 
-// Regression: a panel synced while it had zero rows left the table cursor at
-// -1, clipping its last row once its check arrived.
+// Regression: a panel synced while it had zero rows must show every row once
+// its check arrives.
 func TestStreamingFillShowsAllRows(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
@@ -279,8 +268,6 @@ func TestStreamingFillShowsAllRows(t *testing.T) {
 	tm, _ := m.onAvailable(availableMsg{backends: backends})
 	m = tm.(*Model)
 
-	// Checks stream in over time: an empty backend and a couple of others land
-	// before brew/flatpak, so their panels are synced while still empty first.
 	stream := []struct {
 		name string
 		n    int
@@ -297,7 +284,7 @@ func TestStreamingFillShowsAllRows(t *testing.T) {
 		m = tm.(*Model)
 	}
 
-	body := m.viewSelecting()
+	body := stripANSI(m.renderCurrentView())
 	for _, p := range []struct {
 		name string
 		n    int
@@ -316,12 +303,11 @@ func TestStreamingFillShowsAllRows(t *testing.T) {
 func TestReviewModal(t *testing.T) {
 	m := gridModel(map[string]int{"system": 50, "brew": 4, "snap": 0})
 	m.state = stateReviewing
-	// Deselect everything in brew so it shouldn't appear in the modal.
 	for _, r := range m.sourceRows("brew") {
 		m.selected[r.update.ID()] = false
 	}
 
-	modal := m.reviewModal()
+	modal := stripANSI(m.reviewModal())
 	if !strings.Contains(modal, "Apply updates?") {
 		t.Errorf("modal missing title:\n%s", modal)
 	}
@@ -335,7 +321,7 @@ func TestReviewModal(t *testing.T) {
 		t.Errorf("modal should summarize the total across managers:\n%s", modal)
 	}
 
-	full := m.viewReviewing()
+	full := m.renderCurrentView()
 	lines := strings.Split(full, "\n")
 	if len(lines) > m.height {
 		t.Errorf("composited review is %d lines, exceeds height %d", len(lines), m.height)
@@ -344,6 +330,19 @@ func TestReviewModal(t *testing.T) {
 		if w := lipgloss.Width(ln); w > m.width {
 			t.Errorf("review line %d width %d exceeds %d", i, w, m.width)
 		}
+	}
+}
+
+// Clicking a panel box focuses that backend panel via Bloom's mouse + Focus.
+func TestPanelClickFocusesBackend(t *testing.T) {
+	m := gridModel(map[string]int{"system": 5, "brew": 3, "flatpak": 2})
+	m.View()
+
+	if _, ok := m.ui.Click(panelID("flatpak")); !ok {
+		t.Fatal("flatpak panel not found in frame")
+	}
+	if got := m.focusedSource(); got != "flatpak" {
+		t.Fatalf("focusedSource after clicking flatpak panel = %q, want flatpak", got)
 	}
 }
 
@@ -360,8 +359,8 @@ func TestDryRunToggle(t *testing.T) {
 	if !m.dryRun {
 		t.Fatal("d should enable dry run")
 	}
-	if !strings.Contains(m.viewSelecting(), "DRY RUN") {
-		t.Errorf("badge should appear when dry run is on:\n%s", m.viewSelecting())
+	if !strings.Contains(stripANSI(m.renderCurrentView()), "DRY RUN") {
+		t.Errorf("badge should appear when dry run is on:\n%s", m.renderCurrentView())
 	}
 
 	tm, _ = m.keySelecting(d)
@@ -406,14 +405,10 @@ func TestSpaceToggle(t *testing.T) {
 // to keep the active item in view, and still fits the terminal.
 func TestApplyPanelListsPackages(t *testing.T) {
 	m := gridModel(map[string]int{"system": 40, "brew": 3})
-	// Give back the 2 rows brew's panel reserves for spacer + progress bar, and
-	// minLogBandH for the activity log, so the system window still spans done +
-	// active + pending.
 	m.height += 2 + minLogBandH
 	m.applying = m.selectionByBackend()
 	m.state = stateApplying
 
-	// System is mid-apply: 5 done, currently working on #7; brew not started.
 	sysPkgs := m.applying["system"]
 	m.progress["system"] = &srcState{
 		done:     5,
@@ -423,23 +418,20 @@ func TestApplyPanelListsPackages(t *testing.T) {
 		seen:     map[string]bool{sysPkgs[7].Name: true},
 	}
 
-	body := m.viewApplying()
+	body := m.renderCurrentView()
+	plain := stripANSI(body)
 
-	// The active package's name is visible (the list scrolled to it).
-	if !strings.Contains(body, sysPkgs[7].Name) {
-		t.Errorf("active package %q not shown:\n%s", sysPkgs[7].Name, body)
+	if !strings.Contains(plain, sysPkgs[7].Name) {
+		t.Errorf("active package %q not shown:\n%s", sysPkgs[7].Name, plain)
 	}
-	// Status icons for done and pending packages are present.
-	if !strings.Contains(body, "✓") {
-		t.Errorf("expected a done check mark:\n%s", body)
+	if !strings.Contains(plain, "✓") {
+		t.Errorf("expected a done check mark:\n%s", plain)
 	}
-	if !strings.Contains(body, "○") {
-		t.Errorf("expected a pending marker:\n%s", body)
+	if !strings.Contains(plain, "○") {
+		t.Errorf("expected a pending marker:\n%s", plain)
 	}
 
-	// Must still fit the terminal.
-	full := body
-	for i, ln := range strings.Split(full, "\n") {
+	for i, ln := range strings.Split(body, "\n") {
 		if w := lipgloss.Width(ln); w > m.width {
 			t.Errorf("apply line %d width %d exceeds %d: %q", i, w, m.width, ln)
 		}
@@ -449,7 +441,6 @@ func TestApplyPanelListsPackages(t *testing.T) {
 // pkgRowStatus classifies packages from whatever a backend reported, including
 // the PackageKit case (no per-item Done, only named active item + seen-set).
 func TestPkgRowStatus(t *testing.T) {
-	// Sequential backend: 2 finished via done count, #2 active by name.
 	st := &srcState{done: 2, item: "c", seen: map[string]bool{"a": true, "b": true, "c": true}}
 	cases := []struct {
 		i    int
@@ -467,7 +458,6 @@ func TestPkgRowStatus(t *testing.T) {
 		}
 	}
 
-	// PackageKit-style: no done count, but seen-set marks finished ones.
 	pk := &srcState{done: 0, item: "c", seen: map[string]bool{"a": true, "b": true, "c": true}}
 	if got := pkgRowStatus(0, "a", pk); got != statDone {
 		t.Errorf("seen package should be done, got %v", got)
@@ -479,7 +469,6 @@ func TestPkgRowStatus(t *testing.T) {
 		t.Errorf("unseen package should be pending, got %v", got)
 	}
 
-	// Failure marks the active item failed but keeps finished ones done.
 	f := &srcState{done: 1, item: "b", failed: true, finished: true, seen: map[string]bool{"a": true, "b": true}}
 	if got := pkgRowStatus(0, "a", f); got != statDone {
 		t.Errorf("pre-failure package should stay done, got %v", got)
@@ -498,8 +487,7 @@ func TestSizeAndTimingDisplay(t *testing.T) {
 	}
 	m.width, m.height = 100, 30
 
-	// Selecting: per-row size and the selection total.
-	sel := m.viewSelecting()
+	sel := stripANSI(m.renderCurrentView())
 	if !strings.Contains(sel, "10 MB") {
 		t.Errorf("selecting rows should show per-package size:\n%s", sel)
 	}
@@ -507,14 +495,11 @@ func TestSizeAndTimingDisplay(t *testing.T) {
 		t.Errorf("selecting status should show the selection total:\n%s", sel)
 	}
 
-	// Review modal: total download size.
 	m.state = stateReviewing
-	if mod := m.reviewModal(); !strings.Contains(mod, "80 MB to download") {
+	if mod := stripANSI(m.renderCurrentView()); !strings.Contains(mod, "80 MB to download") {
 		t.Errorf("review modal should summarize total download size:\n%s", mod)
 	}
 
-	// Apply: per-row size, active-row live download note, header timer, footer ETA.
-	// Widen so the active row's full note fits (it truncates in narrow panels).
 	m.width = 160
 	m.applying = m.selectionByBackend()
 	m.state = stateApplying
@@ -523,11 +508,11 @@ func TestSizeAndTimingDisplay(t *testing.T) {
 	st.started = time.Now().Add(-10 * time.Second)
 	st.markSeen(sysPkgs[3].Name)
 	m.progress["system"] = st
-	app := m.viewApplying()
+	app := stripANSI(m.renderCurrentView())
 	if !strings.Contains(app, "10 MB") {
 		t.Errorf("apply rows should show per-package size:\n%s", app)
 	}
-	if !strings.Contains(app, "5.0 MB/10 MB") { // downloaded(0.5×10MB)/size on the active row
+	if !strings.Contains(app, "5.0 MB/10 MB") {
 		t.Errorf("active row should show live downloaded/size:\n%s", app)
 	}
 	if !strings.Contains(app, "ETA") {
@@ -536,11 +521,9 @@ func TestSizeAndTimingDisplay(t *testing.T) {
 	if !strings.Contains(app, "/s") {
 		t.Errorf("apply footer should show a download rate:\n%s", app)
 	}
-	// Nothing may spill past the terminal width — at this wide size and at a
-	// narrow two-panel size where the footer cluster and active note must shrink.
 	for _, w := range []int{160, 74} {
 		m.width = w
-		for i, ln := range strings.Split(m.viewApplying(), "\n") {
+		for i, ln := range strings.Split(m.renderCurrentView(), "\n") {
 			if lw := lipgloss.Width(ln); lw > m.width {
 				t.Errorf("w=%d apply line %d width %d exceeds %d: %q", w, i, lw, m.width, ln)
 			}
@@ -556,8 +539,8 @@ func TestFormatBytes(t *testing.T) {
 		{0, ""},
 		{-5, ""},
 		{512, "512 B"},
-		{50_300, "50 kB"},       // humanize.Bytes drops the decimal at values ≥10
-		{138_900_000, "139 MB"}, // and rounds
+		{50_300, "50 kB"},
+		{138_900_000, "139 MB"},
 		{1_500_000_000, "1.5 GB"},
 	}
 	for _, c := range cases {
@@ -590,7 +573,7 @@ func TestSelectingSinglePanel(t *testing.T) {
 	if got := len(m.panels()); got != 1 {
 		t.Fatalf("expected 1 panel, got %d", got)
 	}
-	body := m.viewSelecting()
+	body := stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, "BREW") {
 		t.Errorf("single panel missing title:\n%s", body)
 	}
@@ -607,14 +590,12 @@ func TestNumberJump(t *testing.T) {
 		t.Fatalf("focus should start at 0, got %d", m.focus)
 	}
 
-	// "3" jumps to the third panel (index 2).
 	tm, _ := m.keySelecting(tea.KeyPressMsg{Code: '3', Text: "3"})
 	m = tm.(*Model)
 	if m.focus != 2 {
 		t.Errorf("pressing 3 should focus panel index 2, got %d", m.focus)
 	}
 
-	// "9" is past the panel count — focus must not move.
 	tm, _ = m.keySelecting(tea.KeyPressMsg{Code: '9', Text: "9"})
 	m = tm.(*Model)
 	if m.focus != 2 {
@@ -622,10 +603,9 @@ func TestNumberJump(t *testing.T) {
 	}
 }
 
-// Each panel header carries its 1-based number badge, so the number the user
-// presses to jump is visible on the panel.
+// Each panel header carries its 1-based number badge on the border edge.
 func TestPanelHeaderNumberBadge(t *testing.T) {
-	h := panelHeader(3, "brew", "", 40, "", "")
+	h := stripANSI(bloom.Render(40, 1, panelTitleEdge(3, "brew", "", "")))
 	if !strings.Contains(h, "3") {
 		t.Errorf("header should show the panel number badge:\n%q", h)
 	}
@@ -641,7 +621,7 @@ func TestColumnLayout(t *testing.T) {
 	m.width, m.height = 200, 40
 	m.syncAllPanels()
 
-	full := m.viewSelecting()
+	full := m.renderCurrentView()
 	lines := strings.Split(full, "\n")
 	if len(lines) > m.height {
 		t.Errorf("%d lines exceeds height %d", len(lines), m.height)
@@ -651,16 +631,15 @@ func TestColumnLayout(t *testing.T) {
 			t.Errorf("line %d width %d exceeds %d", i, w, m.width)
 		}
 	}
+	plain := stripANSI(full)
 	for _, want := range []string{"SYSTEM", "BREW", "FLATPAK", "SNAP"} {
-		if !strings.Contains(full, want) {
-			t.Errorf("panel %q not visible:\n%s", want, full)
+		if !strings.Contains(plain, want) {
+			t.Errorf("panel %q not visible:\n%s", want, plain)
 		}
 	}
 
-	// Brew (right column) rises above system's header line to fill the space
-	// beside the tiled-in logo. Small backends still stack, not share a line.
 	sysLine, brewLine := -1, -1
-	for i, ln := range lines {
+	for i, ln := range strings.Split(plain, "\n") {
 		if sysLine < 0 && strings.Contains(ln, "SYSTEM") {
 			sysLine = i
 		}
@@ -678,7 +657,6 @@ func TestColumnLayout(t *testing.T) {
 		t.Errorf("brew should tile up above system's header line, got brewLine=%d sysLine=%d", brewLine, sysLine)
 	}
 
-	// The system panel is a column, roughly half the width — not the full terminal.
 	if w := m.panelWidth("system"); w >= m.width-2 {
 		t.Errorf("system panel width %d should be a column, not near-full %d", w, m.width)
 	}
@@ -719,7 +697,7 @@ func TestDependencyHoldsScroll(t *testing.T) {
 
 	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system",
 		Item: sysPkgs[30].Name, Phase: "Downloading", Stage: core.StageDownload})
-	before := m.viewApplying()
+	before := stripANSI(m.renderCurrentView())
 
 	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system",
 		Item: "some-dep", Phase: "Downloading", Stage: core.StageDownload})
@@ -727,7 +705,7 @@ func TestDependencyHoldsScroll(t *testing.T) {
 	if got := activeRow(sysPkgs, st); got != 30 {
 		t.Errorf("activeRow with dependency active = %d, want 30", got)
 	}
-	after := m.viewApplying()
+	after := stripANSI(m.renderCurrentView())
 	if !strings.Contains(after, sysPkgs[30].Name) {
 		t.Errorf("anchored package %q scrolled out of view:\n%s", sysPkgs[30].Name, after)
 	}
@@ -750,7 +728,7 @@ func TestSingleInstallWithEmptySelectionShowsNameAndVersion(t *testing.T) {
 	m.applying = map[string][]core.Update{"brew": {target}}
 	m.state = stateApplying
 
-	body := m.viewApplying()
+	body := stripANSI(m.renderCurrentView())
 	if !strings.Contains(body, target.Name) {
 		t.Errorf("single-install apply view missing package name %q:\n%s", target.Name, body)
 	}

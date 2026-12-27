@@ -11,7 +11,7 @@ import (
 )
 
 // gradientText renders s with a per-rune left-to-right gradient from
-// gradientPrimary to gradientSecondary, the banner's stops.
+// gradientPrimary to gradientSecondary, matching the banner's stops.
 func gradientText(s string) string {
 	if s == "" {
 		return s
@@ -38,24 +38,12 @@ func gradientText(s string) string {
 	return b.String()
 }
 
-// centerLine pads ln to width w, centered.
-func centerLine(ln string, w int) string {
-	pad := max(w-lipgloss.Width(ln), 0)
-	left := pad / 2
-	return strings.Repeat(" ", left) + ln + strings.Repeat(" ", pad-left)
-}
-
 // sep joins segments of a top-level status line (" 3 selected · 12 MB · …");
 // sepTight is the compact form for dense apply rows where width is scarce.
 const (
 	sep      = "  ·  "
 	sepTight = " · "
 )
-
-// indent prefixes the panel's left gutter to a content-width line.
-func indent(line string) string {
-	return strings.Repeat(" ", panelGutter) + line
-}
 
 func plural(n int) string {
 	if n == 1 {
@@ -149,28 +137,6 @@ func padRight(s string, w int) string {
 	return s
 }
 
-// fillCentered appends h lines of width w, with msg centered on the middle one.
-func fillCentered(lines *[]string, h, w int, msg string) {
-	mid := h / 2
-	for k := range h {
-		if k == mid {
-			*lines = append(*lines, padCenter(msg, w))
-		} else {
-			*lines = append(*lines, padRight("", w))
-		}
-	}
-}
-
-// padCenter pads s with spaces on both sides to a display width of w.
-func padCenter(s string, w int) string {
-	d := w - lipgloss.Width(s)
-	if d <= 0 {
-		return s
-	}
-	left := d / 2
-	return strings.Repeat(" ", left) + s + strings.Repeat(" ", d-left)
-}
-
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -181,8 +147,7 @@ func truncate(s string, n int) string {
 	return s[:n-1] + "…"
 }
 
-// wrapLines word-wraps s to width w. Layout sizing and rendering share it so
-// their line counts agree.
+// wrapLines word-wraps s to width w for height estimation during layout.
 func wrapLines(s string, w int) []string {
 	if w < 1 {
 		w = 1

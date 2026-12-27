@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/fig"
+	"bloomfx.dev/bloom/fx"
+	"bloomfx.dev/bloom/on"
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/superstarryeyes/bit/ansifonts"
+
+	"go.dalton.dog/spruce/internal/core"
 )
 
 // helpKeycap renders one binding as a bold-accent key plus its dim label
@@ -29,9 +31,8 @@ func helpKeycap(b key.Binding) string {
 	return cap + " " + dimStyle.Render(h.Desc)
 }
 
-// helpRow joins enabled bindings into one footer line. Replaces
-// help.ShortHelpView so key and description can be styled separately; like it,
-// a row wider than width is truncated with a trailing ellipsis.
+// helpRow joins enabled bindings into one footer line, truncated with an
+// ellipsis when wider than width.
 func helpRow(width int, bindings []key.Binding) string {
 	sep := helpStyle.Render(sepTight)
 	sepW := lipgloss.Width(sep)
@@ -53,7 +54,6 @@ func helpRow(width int, bindings []key.Binding) string {
 			s = sep + s
 			w += sepW
 		}
-		// The layout budgets on the footer fitting width, so never overflow.
 		if width > 0 && total+w > width {
 			if total+tailW <= width {
 				b.WriteString(tail)
@@ -95,39 +95,18 @@ func helpGroups(width int, groups []helpGroup) string {
 	return b.String()
 }
 
-// bannerLines is the "spruce" wordmark, rendered once at startup with its
-// gradient baked in as ANSI codes; nil when the font can't load (plain-text
-// fallback). bannerWidth is its widest line.
-var (
-	bannerLines []string
-	bannerWidth int
-)
-
-func init() {
-	font, err := ansifonts.LoadFont(bannerFont)
-	if err != nil {
-		return // leave bannerLines nil → plain-title fallback
-	}
-
-	bannerLines = ansifonts.RenderTextWithOptions("spruce", font, getBannerOpts())
-	for _, ln := range bannerLines {
-		if w := lipgloss.Width(ln); w > bannerWidth {
-			bannerWidth = w
-		}
-	}
+// bannerNode builds the responsive FIGlet "spruce" wordmark with Bloom's
+// multi-stop gradient paint and automatic font step-down.
+func bannerNode() fig.TextNode {
+	return fig.Text("spruce").
+		Font(bannerFonts()...).
+		Paint(bannerPaint).
+		Fallback(bloom.Text("spruce").Style(titleStyle))
 }
 
-// headerContent is the gradient banner when it fits the terminal width, otherwise
-// the plain bold title (also used before the first WindowSizeMsg, when width==0).
-func headerContent(width int) string {
-	if len(bannerLines) == 0 || bannerWidth > width {
-		return titleStyle.Render("spruce")
-	}
-	return strings.Join(bannerLines, "\n")
-}
-
-// versionNotice is the version/update-available text shown below the logo.
-func (m Model) versionNotice() string {
+// versionNotice returns the version / update-available lines shown below the
+// banner, joined by newlines (empty when neither is set).
+func (m *Model) versionNotice() string {
 	var lines []string
 	if m.updateVer != nil && m.updateVer.Available {
 		lines = append(lines, dimStyle.Render("↑ spruce "+m.updateVer.Latest+" is available"))
@@ -141,23 +120,8 @@ func (m Model) versionNotice() string {
 	return strings.Join(lines, "\n")
 }
 
-// firstColW returns the first panel column's bordered width from an already
-// computed layout, falling back to fallback (at least 1).
-func firstColW(cols []column, fallback int) int {
-	if len(cols) > 0 && len(cols[0].boxes) > 0 {
-		return cols[0].boxes[0].w
-	}
-	return max(fallback, 1)
-}
-
-// firstColumnWidth is the first panel column's bordered width.
-func (m Model) firstColumnWidth() int {
-	return firstColW(m.currentLayout(), m.width)
-}
-
-// headerNoticeCount returns the number of lines headerNoticeLines will emit,
-// without allocating or running gradientText during layout passes.
-func (m Model) headerNoticeCount() int {
+// headerNoticeCount returns how many notice lines sit under the banner.
+func (m *Model) headerNoticeCount() int {
 	n := 0
 	if m.updateVer != nil && m.updateVer.Available {
 		n += strings.Count(m.updateVer.Latest, "\n") + 1
@@ -168,199 +132,214 @@ func (m Model) headerNoticeCount() int {
 	return n
 }
 
-// headerNoticeLines is versionNotice, truncated to fit innerW.
-func (m Model) headerNoticeLines(innerW int) []string {
-	notice := m.versionNotice()
-	if notice == "" {
-		return nil
+// headerHeight returns the header box's bordered height at width.
+func (m *Model) headerHeight(width int) int {
+	innerW := max(width-panelFrameW, 4)
+	// Pass a generous height bound so fig.TextNode picks the font by width
+	// (H=0 means zero available height, which forces the 1-line fallback).
+	sz := bannerNode().Measure(bloom.Size{W: innerW, H: 100})
+	return max(sz.H, 1) + m.headerNoticeCount() + panelFrameH
+}
+
+// headerNode returns the bordered header box containing the FIGlet wordmark
+// and optional version/update notice, centered inside the column.
+func (m *Model) headerNode() bloom.Child {
+	children := []bloom.Child{
+		bloom.Auto(bannerNode()),
 	}
-	lines := strings.Split(notice, "\n")
-	for i, ln := range lines {
-		lines[i] = ansi.Truncate(ln, innerW, "…")
-	}
-	return lines
-}
-
-// headerBox renders the logo (plus version notice) in a bordered box the
-// width of the first panel column, so it reads as one more panel.
-func (m Model) headerBox() string {
-	return m.headerBoxFor(m.firstColumnWidth())
-}
-
-type headerCacheKey struct {
-	colW        int
-	version     string
-	updateAvail bool
-	updateLat   string
-}
-
-var (
-	headerCacheMu  sync.Mutex
-	headerCacheK   headerCacheKey
-	headerCacheVal string
-)
-
-// headerBoxFor renders headerBox at a precomputed column width, avoiding a
-// duplicate layout pass when the caller already computed the grid. Results are
-// cached by (colW, version, updateVer) since the banner is static across ticks.
-func (m Model) headerBoxFor(colW int) string {
-	key := headerCacheKey{colW: colW, version: m.version}
 	if m.updateVer != nil && m.updateVer.Available {
-		key.updateAvail = true
-		key.updateLat = m.updateVer.Latest
+		children = append(children, bloom.Auto(
+			bloom.Text("↑ spruce "+m.updateVer.Latest+" is available").Style(dimStyle).Truncate(),
+		))
 	}
-	headerCacheMu.Lock()
-	if headerCacheVal != "" && headerCacheK == key {
-		out := headerCacheVal
-		headerCacheMu.Unlock()
-		return out
+	if m.version != "" {
+		children = append(children, bloom.Auto(
+			bloom.Text(gradientText(m.version)).NoWrap(),
+		))
 	}
-	headerCacheMu.Unlock()
-
-	innerW := max(colW-2, 4)
-
-	content := headerContent(innerW)
-	lines := strings.Split(content, "\n")
-	for i, ln := range lines {
-		lines[i] = centerLine(ln, innerW)
-	}
-	for _, ln := range m.headerNoticeLines(innerW) {
-		lines = append(lines, centerLine(ln, innerW))
-	}
-
-	out := drawBox(lines, innerW, lipgloss.RoundedBorder(), colAccent)
-	headerCacheMu.Lock()
-	headerCacheK = key
-	headerCacheVal = out
-	headerCacheMu.Unlock()
-	return out
+	return bloom.Box(headerBoxStyle, bloom.Column(children...).Align(bloom.Center))
 }
 
-// headerView is headerBox with a blank top-padding line, for screens with no
-// panel grid to tile it into.
-func (m Model) headerView() string {
-	return "\n" + m.headerBox()
-}
-
-// headerHeight is headerBox(width)'s bordered height.
-func (m Model) headerHeight(width int) int {
-	innerW := max(width-2, 4)
-	contentH := 1
-	if len(bannerLines) > 0 && bannerWidth <= innerW {
-		contentH = len(bannerLines)
-	}
-	return contentH + m.headerNoticeCount() + 2 // + border
-}
-
+// View renders the Bloom layout tree into a Bubble Tea v2 view with mouse,
+// focus, tooltips, and background color configured.
 func (m *Model) View() tea.View {
-	var body string
-	switch m.state {
-	case stateDiscovering:
-		body = m.viewDiscovering()
-	case stateSelecting:
-		body = m.viewSelecting()
-	case stateReviewing:
-		body = m.viewReviewing()
-	case stateConfirmInstall:
-		body = m.viewConfirmInstall()
-	case stateBrewAsk:
-		body = m.viewBrewAsk()
-	case stateManageBackends:
-		body = m.viewManageBackends()
-	case stateApplying, stateDone:
-		body = m.viewApplying()
-	}
-
-	// Discovering has no grid to tile the header into yet.
-	main := body
-	if m.state == stateDiscovering {
-		main = m.headerView() + "\n\n" + body
-	}
-
-	v := m.ui.View(m.width, m.height, bloom.Text(main).NoWrap())
+	v := m.ui.View(m.width, m.height, m.layout())
 	v.AltScreen = true
 	v.ReportFocus = true
 	v.BackgroundColor = lipgloss.Color(background)
 	return v
 }
 
-func (m Model) viewDiscovering() string {
-	return fmt.Sprintf("%s Looking for available package managers…", m.spin())
+// layout builds the full Bloom node tree for the current state, always wrapped
+// in a persistent Overlay so modal Enter/Exit transitions and toasts animate
+// seamlessly across frames.
+func (m *Model) layout() bloom.Child {
+	var base bloom.Child
+	switch m.state {
+	case stateDiscovering:
+		base = m.discoveringScreenNode()
+	case stateApplying, stateDone:
+		base = m.applyingScreenNode()
+	default:
+		base = m.selectingScreenNode()
+	}
+
+	var layers []bloom.LayerNode
+	switch m.state {
+	case stateReviewing:
+		layers = append(layers, bloom.Layer(bloom.Text(m.reviewModal()).NoWrap()))
+	case stateConfirmInstall:
+		layers = append(layers, bloom.Layer(bloom.Text(m.installModal()).NoWrap()))
+	case stateBrewAsk:
+		layers = append(layers, bloom.Layer(bloom.Text(m.brewAskModal()).NoWrap()))
+	case stateManageBackends:
+		layers = append(layers, bloom.Layer(bloom.Text(m.manageBackendsModal()).NoWrap()))
+	}
+
+	return bloom.Overlay(bloom.MinSize(40, 10, base), layers...)
 }
 
-func (m Model) viewSelecting() string {
+func (m *Model) discoveringScreenNode() bloom.Child {
+	return bloom.Column(
+		bloom.Auto(m.headerNode()),
+		bloom.Fixed(1, nil),
+		bloom.Auto(bloom.Text(fmt.Sprintf("%s Looking for available package managers…", m.spin())).Style(dimStyle)),
+	)
+}
+
+func (m *Model) selectingScreenNode() bloom.Child {
 	if len(m.panelSources()) == 0 {
+		msg := "No supported package managers found."
+		bindings := []key.Binding{m.keys.Quit}
 		if len(m.allNames) > 0 {
-			return dimStyle.Render("All detected package managers are ignored.") + "\n\n" +
-				helpRow(m.width, []key.Binding{m.keys.Manage, m.keys.Quit})
+			msg = "All detected package managers are ignored."
+			bindings = []key.Binding{m.keys.Manage, m.keys.Quit}
 		}
-		return dimStyle.Render("No supported package managers found.") + "\n\n" +
-			helpRow(m.width, []key.Binding{m.keys.Quit})
+		return bloom.Column(
+			bloom.Auto(bloom.Text(msg).Style(dimStyle)),
+			bloom.Fixed(1, nil),
+			bloom.Auto(m.helpRowNode(bindings)),
+		)
 	}
 
 	ps := m.panels()
-	focusedSrc := ""
-	if m.focus >= 0 && m.focus < len(ps) {
-		focusedSrc = ps[m.focus]
-	}
+	focusedSrc := m.focusedSource()
 	bySource := m.rowsBySource()
-	cols := m.selectLayoutWith(ps, bySource)
-	header := m.headerBoxFor(firstColW(cols, m.width))
-	// Full-width stacked panels share column widths across every backend; cache
-	// those widths once for the frame rather than rescanning m.rows per panel.
-	var sharedCols [4]int
-	sharedColsReady := false
-	grid := m.renderColumns(cols, header, func(box panelBox) string {
-		innerW := max(box.w-2, 8)
-		contentW := max(innerW-panelGutter, 4)
-		var colW *[4]int
-		if box.w >= m.width {
-			if !sharedColsReady {
-				n, c, nv, s := panelColumns(m.rows, contentW)
-				sharedCols = [4]int{n, c, nv, s}
-				sharedColsReady = true
-			}
-			colW = &sharedCols
+
+	grid := bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
+		availW, availH := ctx.Width(), ctx.Height()
+		if availW <= 0 {
+			availW = max(m.width, 80)
 		}
-		return m.renderPanel(box.src, bySource[box.src], box.w, box.h, box.index, box.src == focusedSrc, colW)
+		if availH <= 0 {
+			availH = m.selectAvailHeight()
+		}
+		cols := m.selectLayoutIn(ps, bySource, availW, availH)
+		var sharedCols [4]int
+		sharedColsReady := false
+		return buildColumnsNode(cols, m.headerNode(), func(box panelBox) bloom.Child {
+			contentW := max(box.w-panelFrameW, 4)
+			var colW *[4]int
+			if len(cols) == 1 {
+				if !sharedColsReady {
+					n, c, nv, s := panelColumns(m.rows, contentW)
+					sharedCols = [4]int{n, c, nv, s}
+					sharedColsReady = true
+				}
+				colW = &sharedCols
+			}
+			return m.selectingPanelNode(box.src, bySource[box.src], box.w, box.index, box.src == focusedSrc, colW)
+		}, panelSlotID)
 	})
 
-	var b strings.Builder
-	b.WriteString(grid + "\n")
-	status := dimStyle.Render(fmt.Sprintf("%d of %d selected", m.countSelected(), len(m.rows)))
+	return bloom.Column(
+		bloom.Fill(grid),
+		bloom.Auto(m.selectingStatusNode()),
+		bloom.Auto(m.helpGroupsNode(m.keys.selectingHelp())),
+	)
+}
+
+func (m *Model) selectingStatusNode() bloom.Child {
+	parts := []bloom.Child{
+		bloom.Auto(bloom.Text(fmt.Sprintf("%d of %d selected", m.countSelected(), len(m.rows))).Style(dimStyle)),
+	}
 	if b := m.selectedBytes(); b > 0 {
-		status += dimStyle.Render(sep + formatBytes(b) + " to download")
+		parts = append(parts, bloom.Auto(bloom.Text(sep+formatBytes(b)+" to download").Style(dimStyle)))
 	}
 	if n := len(m.checking); n > 0 {
-		status += dimStyle.Render(fmt.Sprintf("%s%s checking %d…", sep, m.spin(), n))
+		parts = append(parts, bloom.Auto(bloom.Text(fmt.Sprintf("%s%s checking %d…", sep, m.spin(), n)).Style(dimStyle)))
 	}
 	if m.checkWait != "" {
-		status += pinStyle.Render(sep + "wait for " + m.checkWait + " to finish checking")
+		parts = append(parts, bloom.Auto(bloom.Text(sep+"wait for "+m.checkWait+" to finish checking").Style(pinStyle)))
 	}
-	status += m.dryRunBadge()
-	b.WriteString(status + "\n")
-	b.WriteString(helpGroups(m.width, m.keys.selectingHelp()))
-	return b.String()
+	if m.dryRun {
+		parts = append(parts, bloom.Auto(
+			bloom.Text("  DRY RUN").Style(pinStyle).HoverStyle(helpKeyStyle).
+				Tooltip("Click or press d to toggle dry-run").
+				On(on.Click(func() tea.Cmd {
+					m.dryRun = !m.dryRun
+					return nil
+				})),
+		))
+	}
+	return bloom.Row(parts...)
+}
+
+func (m *Model) helpRowNode(bindings []key.Binding) bloom.Child {
+	return bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
+		w := ctx.Width()
+		if w <= 0 {
+			w = m.width
+		}
+		return bloom.Text(helpRow(w, bindings)).NoWrap()
+	})
+}
+
+func (m *Model) helpGroupsNode(groups []helpGroup) bloom.Child {
+	return bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
+		w := ctx.Width()
+		if w <= 0 {
+			w = m.width
+		}
+		return bloom.Text(helpGroups(w, groups)).NoWrap()
+	})
+}
+
+// renderCurrentView renders the current layout tree to a string for tests and
+// benchmarks without requiring an interactive terminal.
+func (m *Model) renderCurrentView() string {
+	w, h := m.width, m.height
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+	return m.ui.Render(w, h, m.layout())
+}
+
+// viewSelecting renders the Selecting view for legacy modal compositors until
+// modals are migrated to Bloom layers.
+func (m *Model) viewSelecting() string {
+	return m.renderCurrentView()
 }
 
 // panelSources is every detected backend, even those still checking or with
 // zero updates. Falls back to rows-derived order when discovered is empty
 // (e.g. in tests).
-func (m Model) panelSources() []string {
+func (m *Model) panelSources() []string {
 	if len(m.discovered) > 0 {
 		return m.discovered
 	}
 	return m.orderedSources()
 }
 
-// panels returns the backends to render, in display order. Available() yields
-// the system backend first, so it gets the top, tallest panel. A fixed order
-// rather than live row counts keeps the layout stable while results stream in.
-func (m Model) panels() []string {
+// panels returns the backends to render, in display order.
+func (m *Model) panels() []string {
 	return m.panelSources()
 }
 
-func (m Model) countSelected() int {
+func (m *Model) countSelected() int {
 	n := 0
 	for _, r := range m.rows {
 		if m.selected[r.update.ID()] {
@@ -372,7 +351,7 @@ func (m Model) countSelected() int {
 
 // selectedBytes is the total download size of the current selection, across all
 // backends; 0 when no sizes are known.
-func (m Model) selectedBytes() int64 {
+func (m *Model) selectedBytes() int64 {
 	var b int64
 	for _, r := range m.rows {
 		if m.selected[r.update.ID()] {
@@ -382,9 +361,8 @@ func (m Model) selectedBytes() int64 {
 	return b
 }
 
-// rowsBySource partitions m.rows by backend name in a single pass so layout
-// and per-panel rendering don't rescan m.rows for every backend.
-func (m Model) rowsBySource() map[string][]row {
+// rowsBySource partitions m.rows by backend name in a single pass.
+func (m *Model) rowsBySource() map[string][]row {
 	out := make(map[string][]row)
 	for _, r := range m.rows {
 		out[r.source] = append(out[r.source], r)
@@ -393,7 +371,7 @@ func (m Model) rowsBySource() map[string][]row {
 }
 
 // sourceRows returns the rows belonging to one backend, in list order.
-func (m Model) sourceRows(src string) []row {
+func (m *Model) sourceRows(src string) []row {
 	var out []row
 	for _, r := range m.rows {
 		if r.source == src {
@@ -403,26 +381,24 @@ func (m Model) sourceRows(src string) []row {
 	return out
 }
 
-// sourceColor is a backend's Color(), or "" (callers fall back to the UI
-// default).
-func (m Model) sourceColor(src string) string {
+// sourceColor is a backend's Color(), or "".
+func (m *Model) sourceColor(src string) string {
 	if b := m.byName[src]; b != nil {
 		return b.Color()
 	}
 	return ""
 }
 
-// sourceIcon is the glyph a backend shows beside its name (its Icon()), or "".
-func (m Model) sourceIcon(src string) string {
+// sourceIcon is the glyph a backend shows beside its name, or "".
+func (m *Model) sourceIcon(src string) string {
 	if b := m.byName[src]; b != nil {
 		return b.Icon()
 	}
 	return ""
 }
 
-// sourceLabel is a backend's icon + upper-cased name in its accent color, as
-// shown at the head of each confirm-modal row.
-func (m Model) sourceLabel(src string) string {
+// sourceLabel is a backend's icon + upper-cased name in its accent color.
+func (m *Model) sourceLabel(src string) string {
 	style := groupStyle
 	if c := m.sourceColor(src); c != "" {
 		style = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(c))
@@ -434,36 +410,30 @@ func (m Model) sourceLabel(src string) string {
 	return style.Render(name)
 }
 
-// panelHeader renders a panel's header line (icon, name, dim right-hand note),
-// shared by the selecting and applying panels so they can't drift. Empty
-// color/icon fall back to the UI accent and no icon.
-func panelHeader(index int, src, right string, contentW int, icon, color string) string {
+// panelTitleEdge builds the border-edge title node placed on a box's top-start
+// border (number badge + icon + uppercased name).
+func panelTitleEdge(index int, src, icon, color string) bloom.Child {
 	style := groupStyle
 	if color != "" {
 		style = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color))
 	}
-	// The number badge is the key that jumps to this panel. Reserve its width
-	// (and the icon's) so only the name truncates on a narrow panel.
-	badge, badgeW := "", 0
+	var parts strings.Builder
+	parts.WriteByte(' ')
 	if index > 0 {
-		n := strconv.Itoa(index)
-		badge = helpKeyStyle.Render(n) + " "
-		badgeW = lipgloss.Width(n) + 1
+		parts.WriteString(helpKeyStyle.Render(strconv.Itoa(index)))
+		parts.WriteByte(' ')
 	}
-	iconW := 0
+	title := strings.ToUpper(src)
 	if icon != "" {
-		iconW = lipgloss.Width(icon) + 1
+		title = icon + " " + title
 	}
-	name := truncate(strings.ToUpper(src), max(contentW-lipgloss.Width(right)-iconW-badgeW, 1))
-	title := name
-	if icon != "" {
-		title = icon + " " + name
-	}
-	return padRight(badge+style.Render(title)+dimStyle.Render(right), contentW)
+	parts.WriteString(style.Render(title))
+	parts.WriteByte(' ')
+	return bloom.Text(parts.String()).Truncate()
 }
 
 // focusedSource is the backend whose panel currently has focus, or "" if none.
-func (m Model) focusedSource() string {
+func (m *Model) focusedSource() string {
 	ps := m.panels()
 	if m.focus >= 0 && m.focus < len(ps) {
 		return ps[m.focus]
@@ -471,101 +441,33 @@ func (m Model) focusedSource() string {
 	return ""
 }
 
-// tableFor returns the table.Model backing src's panel, creating it on first
-// use. The table tracks cursor bounds and page height while renderPanel renders
-// only the visible window of rows directly.
-func (m *Model) tableFor(src string) *table.Model {
-	if t, ok := m.tables[src]; ok {
-		return t
-	}
-	t := table.New(
-		table.WithStyles(table.Styles{
-			Header:   lipgloss.NewStyle(),
-			Cell:     lipgloss.NewStyle(),
-			Selected: lipgloss.NewStyle(),
-		}),
-	)
-	m.tables[src] = &t
-	return &t
-}
-
-// syncTableSize keeps t's row count and page height aligned with its panel
-// without pre-rendering off-screen rows into bubbles/table.
-func syncTableSize(t *table.Model, rowCount, rowCap int) {
-	if wantH := rowCap + 1; t.Height() != wantH {
-		t.SetHeight(wantH) // +1 for the table's (blank) header line
-	}
-	if len(t.Rows()) != rowCount {
-		t.SetRows(make([]table.Row, rowCount))
-	}
-	// Syncing with 0 rows drives the cursor to -1 (bubbles' SetRows underflow);
-	// restore it once rows arrive.
-	if t.Cursor() < 0 && rowCount > 0 {
-		t.SetCursor(0)
-	}
-}
-
-// scrollOffsetFor keeps src's scroll window anchored around cur within rowCap.
-func (m Model) scrollOffsetFor(src string, cur, rowCap, total int) int {
-	maxOff := max(total-rowCap, 0)
-	off := 0
-	if m.tableOffsets != nil {
-		off = m.tableOffsets[src]
-	}
-	if cur < off {
-		off = cur
-	} else if cur >= off+rowCap {
-		off = cur - rowCap + 1
-	}
-	off = clampInt(off, 0, maxOff)
-	if m.tableOffsets != nil {
-		m.tableOffsets[src] = off
-	}
-	return off
-}
-
-// syncTable updates src's table row count and height so cursor movement and
-// paging match its panel.
-func (m *Model) syncTable(src string) {
-	if src == "" {
-		return
-	}
-	rs := m.sourceRows(src)
-	rowCap, _ := m.panelRowsFor(src)
-	syncTableSize(m.tableFor(src), len(rs), rowCap)
-}
-
-// syncAllPanels clamps focus and resyncs every table using one shared layout
-// pass — needed after a resize or new results, since one growing panel reflows
-// every panel's height.
+// syncAllPanels clamps focus, cursors, and offsets after resizes or new check
+// results.
 func (m *Model) syncAllPanels() {
 	ps := m.panels()
 	if m.focus >= len(ps) {
 		m.focus = 0
 	}
-	if len(ps) == 0 {
-		return
-	}
 	bySource := m.rowsBySource()
-	cols := m.selectLayoutWith(ps, bySource)
-	for _, col := range cols {
-		for _, box := range col.boxes {
-			innerH := max(box.h-2, 1)
-			contentH := max(innerH-1, 1)
-			n := len(bySource[box.src])
-			rowCap, _ := panelRows(n, contentH)
-			syncTableSize(m.tableFor(box.src), n, rowCap)
+	for _, src := range ps {
+		n := len(bySource[src])
+		if n == 0 {
+			m.cursors[src] = 0
+			m.offsets[src] = 0
+			continue
 		}
+		m.cursors[src] = clampInt(m.cursors[src], 0, n-1)
+		m.offsets[src] = clampInt(m.offsets[src], 0, n-1)
+	}
+	if m.state == stateSelecting && len(ps) > 0 {
+		m.focusMgr.Set(panelID(ps[m.focus]))
 	}
 }
 
-// renderPanel draws one backend's box at exactly totalW × totalH: every
-// content line is padded and counted so the grid stays aligned.
-func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focused bool, sharedCols *[4]int) string {
-	innerW := max(totalW-2, 8)
-	innerH := max(totalH-2, 1)
-	contentW := max(innerW-panelGutter, 4)
-
+// selectingPanelNode draws one backend's panel as a Bloom Box with border-edge
+// title, counter/spinner, virtualized bloom.List, draggable scrollbar, and
+// animated comet border while checking.
+func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focused bool, sharedCols *[4]int) bloom.Child {
 	sel := 0
 	for _, r := range rs {
 		if m.selected[r.update.ID()] {
@@ -576,34 +478,30 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 	checking := m.checking[src]
 	errText, errored := m.errs[src]
 
-	// While checking, show a spinner (alongside the count once progressive rows
-	// have started streaming in).
-	right := fmt.Sprintf(" %d/%d", sel, len(rs))
+	right := fmt.Sprintf(" %d/%d ", sel, len(rs))
 	if checking {
 		if len(rs) > 0 {
-			right = fmt.Sprintf(" %d/%d %s", sel, len(rs), m.spin())
+			right = fmt.Sprintf(" %d/%d %s ", sel, len(rs), m.spin())
 		} else {
-			right = " " + m.spin()
+			right = " " + m.spin() + " "
 		}
 	}
 
-	lines := make([]string, 0, innerH)
-	lines = append(lines, panelHeader(index, src, right, contentW, m.sourceIcon(src), m.sourceColor(src)))
+	listID := panelListID(src)
+	var body bloom.Child
+	hasList := false
 
-	contentH := max(innerH-1, 1)
 	switch {
 	case checking && len(rs) == 0:
-		fillCentered(&lines, contentH, contentW, dimStyle.Render(m.spin()+" checking for updates…"))
+		body = bloom.Centered(bloom.Text(m.spin() + " checking for updates…").Style(dimStyle))
 	case errored:
-		fillCentered(&lines, contentH, contentW, errStyle.Render(truncate("✗ "+errText, max(contentW-2, 1))))
+		body = bloom.Centered(bloom.Text("✗ " + errText).Style(errStyle).Truncate().Tooltip(errText))
 	case len(rs) == 0:
-		fillCentered(&lines, contentH, contentW, okStyle.Render("Everything up-to-date!"))
+		body = bloom.Centered(bloom.Text("Everything up-to-date!").Style(okStyle))
 	default:
-		rowCap, showStatus := panelRows(len(rs), contentH)
-		t := m.tableFor(src)
-		syncTableSize(t, len(rs), rowCap)
-		cur := clampInt(t.Cursor(), 0, len(rs)-1)
-		off := m.scrollOffsetFor(src, cur, rowCap, len(rs))
+		hasList = true
+		cur := m.cursorOf(src, len(rs))
+		contentW := max(colW-panelFrameW, 4)
 
 		var nameW, curW, newW, sizeW int
 		if sharedCols != nil {
@@ -612,35 +510,71 @@ func (m Model) renderPanel(src string, rs []row, totalW, totalH, index int, focu
 			nameW, curW, newW, sizeW = panelColumns(rs, contentW)
 		}
 
-		// Render only the visible slice rather than styling every off-screen row.
-		end := min(off+rowCap, len(rs))
-		for i := off; i < end; i++ {
-			lines = append(lines, padRight(m.renderPanelRow(rs[i], focused && i == cur, nameW, curW, newW, sizeW), contentW))
-		}
-		for i := end - off; i < rowCap; i++ {
-			lines = append(lines, padRight("", contentW))
-		}
-
-		if showStatus {
-			above := off
-			below := max(len(rs)-rowCap-off, 0)
-			status := fmt.Sprintf("↑ %d   ↓ %d", above, below)
-			lines = append(lines, padRight(dimStyle.Render(status), contentW))
-		}
+		body = bloom.List(len(rs), func(i int) bloom.Child {
+			return m.selectingRowNode(src, rs[i], i, focused && i == cur, nameW, curW, newW, sizeW)
+		}).
+			Offset(m.offsets[src]).
+			Keep(cur).
+			ID(listID).
+			On(on.Scroll(func(_, dy int) tea.Cmd {
+				if lv, ok := m.ui.Frame().List(listID); ok {
+					m.offsets[src] = lv.First
+				}
+				next := clampInt(m.cursorOf(src, len(rs))+dy*3, 0, len(rs)-1)
+				if next == m.cursors[src] {
+					return on.Pass
+				}
+				m.cursors[src] = next
+				return nil
+			}))
 	}
 
-	for i := range lines {
-		lines[i] = indent(lines[i])
-	}
-
-	// While checking, the gradient border rotates each tick.
+	color := m.sourceColor(src)
+	boxStyle := panelBoxStyle(focused, color)
 	if checking {
-		return gradientBox(lines, innerW, innerH, m.borderPhase())
+		boxStyle = statusBoxStyle(dimBorder)
 	}
-	return solidBox(lines, innerW, focused, m.sourceColor(src))
+
+	box := bloom.Box(boxStyle, body).
+		ID(panelID(src)).
+		Focusable().
+		Edge(bloom.Top, bloom.Start, panelTitleEdge(index, src, m.sourceIcon(src), color)).
+		Edge(bloom.Top, bloom.End, bloom.Text(right).Style(dimStyle)).
+		On(on.Click(func() tea.Cmd {
+			m.focusSource(src)
+			return nil
+		}))
+
+	if hasList {
+		box = box.Edge(bloom.Right, bloom.Stretch,
+			bloom.ScrollbarOf(listID).
+				OnScroll(func(first int) tea.Cmd {
+					m.offsets[src] = first
+					if lv, ok := m.ui.Frame().List(listID); ok && lv.Visible > 0 {
+						m.cursors[src] = clampInt(m.cursors[src], first, min(first+lv.Visible-1, len(rs)-1))
+					}
+					return nil
+				}).
+				Style(scrollbarStyle).
+				HoverStyle(scrollbarHoverStyle),
+		)
+	}
+
+	if checking {
+		box = box.BorderFx(m.borderLoop.Float(), fx.Comet{
+			Color:  lipgloss.Color(gradientMiddle),
+			Length: 12,
+		})
+	} else if !focused {
+		box = box.HoverStyle(panelHoverBoxStyle(color))
+	}
+
+	return box
 }
 
-func (m Model) renderPanelRow(r row, isCursor bool, nameW, curW, newW, sizeW int) string {
+// selectingRowNode builds one clickable package row with automatic truncation
+// tooltips on long package names and versions.
+func (m *Model) selectingRowNode(src string, r row, i int, isCursor bool, nameW, curW, newW, sizeW int) bloom.Child {
 	cursor := "  "
 	if isCursor {
 		cursor = renderedCursor
@@ -649,19 +583,46 @@ func (m Model) renderPanelRow(r row, isCursor bool, nameW, curW, newW, sizeW int
 	if m.selected[r.update.ID()] {
 		check = renderedCheck
 	}
-	name := padRight(truncate(r.update.Name, nameW), nameW)
-	cur := padRight(truncate(displayVersion(r.update.CurrentVersion), curW), curW)
-	// Pad nv too, or shorter versions shift the size column and badge left.
-	nv := padRight(truncate(displayVersion(r.update.NewVersion), newW), newW)
 
-	line := cursor + check + " " + name + "  " + dimStyle.Render(cur) + renderedArrow + nv
+	cells := []bloom.Child{
+		bloom.Fixed(6, bloom.Text(cursor+check+" ").NoWrap()),
+		bloom.Fixed(nameW, bloom.Text(r.update.Name).Truncate().HoverStyle(rowHoverStyle)),
+		bloom.Fixed(2, nil),
+		bloom.Fixed(curW, bloom.Text(displayVersion(r.update.CurrentVersion)).Style(dimStyle).Truncate()),
+		bloom.Fixed(3, bloom.Text(renderedArrow).NoWrap()),
+		bloom.Fixed(newW, bloom.Text(displayVersion(r.update.NewVersion)).Truncate()),
+	}
 	if sizeW > 0 {
-		line += "  " + dimStyle.Render(padLeft(truncate(formatBytes(r.update.SizeBytes), sizeW), sizeW))
+		cells = append(cells,
+			bloom.Fixed(2, nil),
+			bloom.Fixed(sizeW, bloom.Text(padLeft(truncate(formatBytes(r.update.SizeBytes), sizeW), sizeW)).Style(dimStyle).NoWrap()),
+		)
 	}
 	if r.update.Pinned {
-		line += " " + renderedPin
+		cells = append(cells,
+			bloom.Fixed(1, nil),
+			bloom.Auto(bloom.Text(renderedPin).NoWrap().Tooltip("Pinned — press i or double-click to upgrade individually")),
+		)
 	}
-	return line
+
+	rowNode := bloom.Row(cells...).On(
+		on.Click(func() tea.Cmd {
+			m.focusSource(src)
+			m.setCursor(src, i)
+			m.toggleRow(r)
+			return nil
+		}),
+		on.DoubleClick(func() tea.Cmd {
+			m.focusSource(src)
+			m.setCursor(src, i)
+			if m.blockOnChecking(map[string][]core.Update{src: nil}) {
+				return nil
+			}
+			_, cmd := m.openInstallOne(r)
+			return cmd
+		}),
+	)
+	return rowNode
 }
 
 // panelColumns sizes the name / current / new / size columns from the data,
@@ -688,22 +649,18 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 			pinSlack = 6 // " (pin)"
 		}
 	}
-	// Cap version columns: flatpak versions can carry a " (commit)" suffix,
-	// and the name is what identifies the package.
 	curW = min(curW, 18)
 	newW = min(newW, 18)
 	sizeW = min(sizeW, 9)
 
 	sizeCol := func() int {
 		if sizeW > 0 {
-			return 2 + sizeW // "  142 MB"
+			return 2 + sizeW
 		}
 		return 0
 	}
 	avail := max(innerW-overhead-pinSlack, 6)
 
-	// Shrink the least-missed information first: size, then versions down to a
-	// usable floor, and only then the name.
 	for nameW+curW+newW+sizeCol() > avail {
 		switch {
 		case sizeW > 0:
@@ -727,8 +684,8 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 	return nameW, curW, newW, sizeW
 }
 
-// dryRunBadge is a "DRY RUN" header tag when simulating.
-func (m Model) dryRunBadge() string {
+// dryRunBadge is a "DRY RUN" tag when simulating.
+func (m *Model) dryRunBadge() string {
 	if !m.dryRun {
 		return ""
 	}
@@ -736,7 +693,7 @@ func (m Model) dryRunBadge() string {
 }
 
 // orderedSources returns backend names in first-appearance order in rows.
-func (m Model) orderedSources() []string {
+func (m *Model) orderedSources() []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, r := range m.rows {

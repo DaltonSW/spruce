@@ -21,7 +21,7 @@ func normalize(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch r {
-		case ' ', '\n', '\t', '│', '╭', '╮', '╰', '╯', '─':
+		case ' ', '\n', '\t', '│', '╭', '╮', '╰', '╯', '─', '┃', '━', '┏', '┓', '┗', '┛':
 			continue
 		}
 		b.WriteRune(r)
@@ -45,12 +45,11 @@ func TestFailedApplyShowsFullError(t *testing.T) {
 		"needed by amd-gpu-firmware from updates, and the package id was rejected outright"
 	m.applyEvent(core.ProgressEvent{Kind: core.EventError, Source: "system", Text: longErr})
 
-	body := m.viewApplying()
+	body := m.renderCurrentView()
 
 	if !strings.Contains(normalize(body), normalize(longErr)) {
 		t.Fatalf("full error not present in panel (was truncated):\n%s", body)
 	}
-	// And it must still fit the terminal width.
 	for _, line := range strings.Split(body, "\n") {
 		if w := lipgloss.Width(line); w > m.width {
 			t.Fatalf("line exceeds width %d (%d): %q", m.width, w, line)
@@ -83,7 +82,7 @@ func TestFailedApplyShowsFullErrorWithLargePackageList(t *testing.T) {
 	errMsg := "Failed to download packages (repository metadata may be stale — press enter then ctrl+r to rescan)"
 	m.applyEvent(core.ProgressEvent{Kind: core.EventError, Source: "system", Text: errMsg})
 
-	body := m.viewApplying()
+	body := m.renderCurrentView()
 	if !strings.Contains(normalize(body), normalize(errMsg)) {
 		t.Fatalf("full error was clipped out of large failed panel:\n%s", body)
 	}
@@ -107,10 +106,9 @@ func TestPrepStatusShowsOnRow(t *testing.T) {
 	m.applying = map[string][]core.Update{"system": {u}}
 	m.syncAllPanels()
 
-	// Transaction is resolving deps; no package has gone active yet (item == "").
 	m.applyEvent(core.ProgressEvent{Kind: core.EventStatus, Source: "system", Phase: "resolving dependencies…"})
 
-	body := m.viewApplying()
+	body := m.renderCurrentView()
 	if !strings.Contains(normalize(body), normalize("resolving dependencies…")) {
 		t.Fatalf("prep status not shown on the package row:\n%s", body)
 	}
@@ -138,17 +136,15 @@ func TestCancelDuringApplyWaitsForCleanup(t *testing.T) {
 		t.Fatal("expected failsafe timeout command")
 	}
 
-	// Status line should clearly tell the user cancellation is underway.
 	m.width, m.height = 100, 24
 	u := core.Update{Name: "ripgrep", CurrentVersion: "14.0", NewVersion: "14.1", Source: "brew"}
 	m.discovered = []string{"brew"}
 	m.applying = map[string][]core.Update{"brew": {u}}
-	body := normalize(m.viewApplying())
+	body := normalize(m.renderCurrentView())
 	if !strings.Contains(body, normalize("cancelling…")) || !strings.Contains(body, normalize("force quit")) {
-		t.Fatalf("expected cancelling indicator in apply view:\n%s", m.viewApplying())
+		t.Fatalf("expected cancelling indicator in apply view:\n%s", m.renderCurrentView())
 	}
 
-	// Once apply finishes draining, Update returns tea.Quit.
 	_, quitCmd := m.Update(applyDoneMsg{})
 	if quitCmd == nil {
 		t.Fatal("applyDoneMsg while cancelling should return tea.Quit")
@@ -157,7 +153,6 @@ func TestCancelDuringApplyWaitsForCleanup(t *testing.T) {
 		t.Fatalf("expected tea.QuitMsg after applyDoneMsg, got %T", quitCmd())
 	}
 
-	// A second Ctrl+C while cancelling quits immediately.
 	_, forceCmd := m.handleKey(ctrlC)
 	if forceCmd == nil {
 		t.Fatal("second Ctrl+C should return tea.Quit")

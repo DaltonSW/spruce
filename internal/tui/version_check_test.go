@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"bloomfx.dev/bloom"
 )
 
 // stripANSI removes ANSI escape sequences so tests can check the visible text
@@ -16,7 +18,6 @@ func stripANSI(s string) string {
 }
 
 func TestVersionNoticeContent(t *testing.T) {
-	// Update available + version → both lines.
 	m := New(context.TODO(), func() {}, Options{Version: "v1.0.0"})
 	m.updateVer = &versionResult{Available: true, Latest: "v1.2.3"}
 	notice := stripANSI(m.versionNotice())
@@ -30,7 +31,6 @@ func TestVersionNoticeContent(t *testing.T) {
 		t.Errorf("versionNotice should mention the current version, got:\n%s", notice)
 	}
 
-	// No update, just the version.
 	m2 := New(context.TODO(), func() {}, Options{Version: "v1.0.0"})
 	notice2 := stripANSI(m2.versionNotice())
 	if strings.Contains(notice2, "available") {
@@ -40,7 +40,6 @@ func TestVersionNoticeContent(t *testing.T) {
 		t.Errorf("versionNotice should mention the current version, got:\n%s", notice2)
 	}
 
-	// No version, no update → empty.
 	m3 := New(context.TODO(), func() {}, Options{})
 	if got := m3.versionNotice(); got != "" {
 		t.Errorf("versionNotice should be empty with no version and no update, got %q", got)
@@ -52,7 +51,7 @@ func TestHeaderContainsVersionNotice(t *testing.T) {
 	m.width, m.height = 100, 30
 	m.updateVer = &versionResult{Available: true, Latest: "v1.2.3"}
 
-	hdr := stripANSI(m.headerView())
+	hdr := stripANSI(bloom.Render(100, 0, m.headerNode()))
 	if !strings.Contains(hdr, "v1.0.0") {
 		t.Errorf("header should contain the build version, got:\n%s", hdr)
 	}
@@ -60,9 +59,9 @@ func TestHeaderContainsVersionNotice(t *testing.T) {
 		t.Errorf("header should contain the update notice, got:\n%s", hdr)
 	}
 
-	noticeLines := len(strings.Split(m.versionNotice(), "\n"))
-	if want := len(bannerLines) + noticeLines + 2; m.headerHeight(m.width) != want {
-		t.Errorf("headerHeight = %d, want %d", m.headerHeight(m.width), want)
+	renderedLines := len(strings.Split(strings.TrimRight(hdr, "\n"), "\n"))
+	if got := m.headerHeight(100); got != renderedLines {
+		t.Errorf("headerHeight(100) = %d, want rendered height %d", got, renderedLines)
 	}
 }
 
@@ -73,9 +72,10 @@ func TestViewFitsTerminalWithVersionNotice(t *testing.T) {
 	view := m.View()
 	out := stripANSI(view.Content)
 	if !strings.Contains(out, "v9.9.9") {
-		t.Errorf("View() should contain the update notice text")
+		t.Errorf("View() should contain the update notice text:\n%s", out)
 	}
-	if lines := strings.Split(strings.TrimRight(view.Content, "\n"), "\n"); len(lines) > m.height {
+	lines := strings.Split(strings.TrimRight(view.Content, "\n"), "\n")
+	if len(lines) > m.height {
 		t.Errorf("View() is %d lines, exceeds height %d", len(lines), m.height)
 	}
 }
