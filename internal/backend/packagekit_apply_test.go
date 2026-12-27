@@ -155,3 +155,80 @@ func TestScanHookProcess(t *testing.T) {
 		t.Fatalf("parseProcStatPPID = (%q, %d, %v), want (\"my hook (v2)\", 400, true)", comm, ppid, ok)
 	}
 }
+
+// Condensed groups must aggregate member download progress by size, track
+// multilib arches independently, and only emit EventItemDone once every member
+// of the group has finished installing.
+func TestPkApplyCondensedGroupAggregation(t *testing.T) {
+	sssd := core.Update{
+		Name:      "sssd",
+		SizeBytes: 400,
+		Members: []core.Update{
+			{Name: "sssd-common", Ref: "sssd-common;2.13.3;x86_64;updates", SizeBytes: 300},
+			{Name: "libsss_certmap", Ref: "libsss_certmap;2.13.3;x86_64;updates", SizeBytes: 100},
+		},
+	}
+	lame := core.Update{
+		Name:      "lame-libs",
+		SizeBytes: 200,
+		Members: []core.Update{
+			{Name: "lame-libs", Ref: "lame-libs;4.1;x86_64;updates", SizeBytes: 100},
+			{Name: "lame-libs", Ref: "lame-libs;4.1;i686;updates", SizeBytes: 100},
+		},
+	}
+	solo := core.Update{Name: "dotnet-host", Ref: "dotnet-host;11.0;x86_64;updates", SizeBytes: 500}
+
+	var evs []core.ProgressEvent
+	a := newPkApply([]core.Update{sssd, lame, solo}, func(ev core.ProgressEvent) { evs = append(evs, ev) })
+
+	// Parallel download progress on sssd members: 50% of 300B + 100% of 100B = 250/400 = 0.625.
+	a.signal("Package", []any{uint32(pkInfoDownloading), "sssd-common;2.13.3;x86_64;updates", ""})
+	a.signal("ItemProgress", []any{"sssd-common;2.13.3;x86_64;updates", uint32(8), uint32(50)})
+	a.signal("Package", []any{uint32(pkInfoDownloading), "libsss_certmap;2.13.3;x86_64;updates", ""})
+	a.signal("ItemProgress", []any{"libsss_certmap;2.13.3;x86_64;updates", uint32(8), uint32(100)})
+
+	var lastSssdDL float64
+	for _, ev := range evs {
+		if ev.Kind == core.EventProgress && ev.Item == "sssd" && ev.Stage == core.StageDownload {
+			lastSssdDL = ev.Fraction
+		}
+	}
+	if lastSssdDL != 0.625 {
+		t.Errorf("sssd size-weighted download fraction = %v, want 0.625", lastSssdDL)
+	}
+
+	// Interleaved install: sssd-common -> dotnet-host -> libsss_certmap -> lame x86_64 -> lame i686 -> RUN_HOOK.
+	evs = nil
+	a.signal("Package", []any{uint32(pkInfoUpdating), "sssd-common;2.13.3;x86_64;updates", ""})
+	a.signal("Package", []any{uint32(pkInfoUpdating), "dotnet-host;11.0;x86_64;updates", ""})
+	// After sssd-common finished, sssd must NOT be marked done yet (1 of 2).
+	for _, ev := range evs {
+		if ev.Kind == core.EventItemDone && ev.Item == "sssd" {
+			t.Fatal("sssd marked done after only 1 of 2 members installed")
+		}
+	}
+
+	a.signal("Package", []any{uint32(pkInfoUpdating), "libsss_certmap;2.13.3;x86_64;updates", ""})
+	a.signal("Package", []any{uint32(pkInfoUpdating), "lame-libs;4.1;x86_64;updates", ""})
+	a.signal("Package", []any{uint32(pkInfoUpdating), "lame-libs;4.1;i686;updates", ""})
+	// After only x86_64 finished, lame-libs must NOT be done yet.
+	for _, ev := range evs {
+		if ev.Kind == core.EventItemDone && ev.Item == "lame-libs" {
+			t.Fatal("lame-libs marked done after only x86_64 arch installed")
+		}
+	}
+	a.signal("PropertiesChanged", []any{pkTxIface, map[string]dbus.Variant{
+		"Status": dbus.MakeVariant(uint32(pkStatusRunHook)),
+	}})
+
+	var done []string
+	for _, ev := range evs {
+		if ev.Kind == core.EventItemDone {
+			done = append(done, ev.Item)
+		}
+	}
+	wantDone := []string{"dotnet-host", "sssd", "lame-libs"}
+	if fmt.Sprint(done) != fmt.Sprint(wantDone) {
+		t.Errorf("done order = %v, want %v", done, wantDone)
+	}
+}

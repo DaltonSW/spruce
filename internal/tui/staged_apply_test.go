@@ -110,3 +110,71 @@ func TestIndeterminateHookFooterAnimatesAndShowsPhaseTime(t *testing.T) {
 		t.Error("EventDone should clear indeterminate")
 	}
 }
+
+// A condensed multi-member group that has partially installed while another
+// package installs in between must not prematurely render as statDone, and
+// must preserve its partial install progress bar.
+func TestStagedPartialGroupInstallNotPrematurelyDone(t *testing.T) {
+	m := &Model{progress: map[string]*srcState{}}
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system", Item: "sssd", Phase: "Downloading", Stage: core.StageDownload})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system", Item: "dotnet-host", Phase: "Downloading", Stage: core.StageDownload})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system", Stage: core.StageInstall})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system", Item: "sssd", Phase: "Updating", Stage: core.StageInstall})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventProgress, Source: "system", Item: "sssd", Fraction: 0.5, Stage: core.StageInstall})
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "system", Item: "dotnet-host", Phase: "Updating", Stage: core.StageInstall})
+
+	st := m.progress["system"]
+	if got := pkgRowStatus(0, "sssd", st); got != statFetched {
+		t.Errorf("partially installed group status = %v, want statFetched (not statDone)", got)
+	}
+	if got := rowFraction(statFetched, "sssd", st); got != 0.75 {
+		t.Errorf("partially installed group fraction = %v, want 0.75", got)
+	}
+
+	m.applyEvent(core.ProgressEvent{Kind: core.EventItemDone, Source: "system", Item: "sssd", OK: true})
+	if got := pkgRowStatus(0, "sssd", st); got != statDone {
+		t.Errorf("completed group status = %v, want statDone", got)
+	}
+}
+
+// Condensed updates display "(+N)" in Selecting, Review, and Applying, and
+// count every underlying package in the review modal summary.
+func TestCondensedGroupDisplayAndModalCount(t *testing.T) {
+	m := New(context.TODO(), func() {}, Options{})
+	m.state = stateSelecting
+	m.width, m.height = 100, 30
+	m.discovered = []string{"system"}
+	grouped := core.Update{
+		Name:           "sssd",
+		CurrentVersion: "2.13.2",
+		NewVersion:     "2.13.3",
+		Source:         "system",
+		SizeBytes:      2_000_000,
+		Members: []core.Update{
+			{Name: "libsss_certmap", Ref: "libsss_certmap;2.13.3;x86_64;updates"},
+			{Name: "sssd-common", Ref: "sssd-common;2.13.3;x86_64;updates"},
+			{Name: "sssd-kcm", Ref: "sssd-kcm;2.13.3;x86_64;updates"},
+		},
+	}
+	m.rows = []row{{source: "system", update: grouped}}
+	m.selected[grouped.ID()] = true
+	m.syncAllPanels()
+
+	sel := stripANSI(m.renderCurrentView())
+	if !strings.Contains(sel, "sssd (+2)") {
+		t.Errorf("selecting view missing condensed display name:\n%s", sel)
+	}
+
+	m.state = stateReviewing
+	rev := stripANSI(m.renderCurrentView())
+	if !strings.Contains(rev, "3 packages") {
+		t.Errorf("review modal should count all 3 underlying member packages:\n%s", rev)
+	}
+
+	m.state = stateApplying
+	m.applying = map[string][]core.Update{"system": {grouped}}
+	app := stripANSI(m.renderCurrentView())
+	if !strings.Contains(app, "sssd (+2)") {
+		t.Errorf("applying view missing condensed display name:\n%s", app)
+	}
+}

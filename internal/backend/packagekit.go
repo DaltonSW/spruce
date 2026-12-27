@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -341,7 +340,7 @@ func (PackageKit) CheckProgressive(ctx context.Context, emit func([]core.Update)
 		return nil, err
 	}
 
-	var ups []core.Update
+	var raw []core.Update
 	err = runTransaction(ctx, conn, tpath,
 		pkTxIface+".GetUpdates", []any{uint64(0)},
 		func(name string, body []any) {
@@ -350,7 +349,7 @@ func (PackageKit) CheckProgressive(ctx context.Context, emit func([]core.Update)
 			}
 			pkgID, _ := body[1].(string)
 			n, v := parsePackageID(pkgID)
-			ups = append(ups, core.Update{
+			raw = append(raw, core.Update{
 				Name:       n,
 				NewVersion: v,
 				Source:     "system",
@@ -361,49 +360,55 @@ func (PackageKit) CheckProgressive(ctx context.Context, emit func([]core.Update)
 	if err != nil {
 		return nil, err
 	}
-	if len(ups) == 0 {
+	if len(raw) == 0 {
 		return nil, nil
 	}
+
+	// Look up local source-package metadata right away (~15ms read-only) so
+	// subpackages appear condensed on the very first progressive paint. Falls
+	// back to GetDetails URL grouping below when unavailable.
+	sources := resolveLocalSources(ctx, pkBackendName(ctx, conn), raw)
 	if emit != nil {
-		emit(slices.Clone(ups))
+		emit(condensePackageKitUpdates(raw, sources, nil))
 	}
 
 	// GetUpdates only reports the candidate version; resolve installed versions
 	// in a second transaction (deduplicating multilib names). Best-effort: on
 	// failure CurrentVersion stays empty.
-	seenNames := make(map[string]bool, len(ups))
-	names := make([]string, 0, len(ups))
-	for _, u := range ups {
+	seenNames := make(map[string]bool, len(raw))
+	names := make([]string, 0, len(raw))
+	for _, u := range raw {
 		if !seenNames[u.Name] {
 			seenNames[u.Name] = true
 			names = append(names, u.Name)
 		}
 	}
 	if installed := resolveInstalled(ctx, conn, names); installed != nil {
-		for i := range ups {
-			ups[i].CurrentVersion = installed[pkgKey(ups[i].Ref)]
+		for i := range raw {
+			raw[i].CurrentVersion = installed[pkgKey(raw[i].Ref)]
 		}
 		if emit != nil {
-			emit(slices.Clone(ups))
+			emit(condensePackageKitUpdates(raw, sources, nil))
 		}
 	}
 
-	// Best-effort: on error sizes stay unknown (0).
-	ids := make([]string, len(ups))
-	for i, u := range ups {
+	// Best-effort: on error sizes stay unknown (0) and URL fallback is skipped.
+	ids := make([]string, len(raw))
+	for i, u := range raw {
 		ids[i] = u.Ref
 	}
-	if sizes := resolveSizes(ctx, conn, ids); sizes != nil {
-		for i := range ups {
-			ups[i].SizeBytes = sizes[ups[i].Ref]
+	details := resolveDetails(ctx, conn, ids)
+	if details != nil {
+		for i := range raw {
+			raw[i].SizeBytes = details[raw[i].Ref].size
 		}
 	}
-	return ups, nil
+	return condensePackageKitUpdates(raw, sources, details), nil
 }
 
-// resolveSizes returns each package's download size (bytes) keyed by package_id,
-// fetched in one GetDetails transaction. Returns nil on any error.
-func resolveSizes(ctx context.Context, conn *dbus.Conn, ids []string) map[string]int64 {
+// resolveDetails returns each package's download size and upstream URL keyed by
+// package_id, fetched in one GetDetails transaction. Returns nil on any error.
+func resolveDetails(ctx context.Context, conn *dbus.Conn, ids []string) map[string]pkDetails {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -411,51 +416,56 @@ func resolveSizes(ctx context.Context, conn *dbus.Conn, ids []string) map[string
 	if err != nil {
 		return nil
 	}
-	sizes := map[string]int64{}
+	details := map[string]pkDetails{}
 	err = runTransaction(ctx, conn, tpath,
 		pkTxIface+".GetDetails", []any{ids},
 		func(name string, body []any) {
 			if name != "Details" {
 				return
 			}
-			if id, sz, ok := parseDetails(body); ok {
-				sizes[id] = sz
+			if id, d, ok := parseDetails(body); ok {
+				details[id] = d
 			}
 		})
 	if err != nil {
 		return nil
 	}
-	return sizes
+	return details
 }
 
-// parseDetails pulls a package_id and download size from a Details signal,
-// handling both the a{sv} dict form (dnf5) and the older positional form (id,
-// license, group, detail, url, size). A cached update's download size is 0 and
-// stays unknown rather than falling back to the much larger installed size.
-func parseDetails(body []any) (id string, size int64, ok bool) {
+// parseDetails pulls a package_id, download size, and upstream URL from a
+// Details signal, handling both the a{sv} dict form (dnf5) and the older
+// positional form (id, license, group, detail, url, size). A cached update's
+// download size is 0 and stays unknown rather than falling back to the much
+// larger installed size.
+func parseDetails(body []any) (id string, d pkDetails, ok bool) {
 	if len(body) == 1 {
 		m, isMap := body[0].(map[string]dbus.Variant)
 		if !isMap {
-			return "", 0, false
+			return "", pkDetails{}, false
 		}
 		if v, has := m["package-id"]; has {
 			id, _ = v.Value().(string)
 		}
 		if v, has := m["download-size"]; has {
 			if n, good := toUint(v.Value()); good {
-				size = int64(n)
+				d.size = int64(n)
 			}
 		}
-		return id, size, id != ""
+		if v, has := m["url"]; has {
+			d.url, _ = v.Value().(string)
+		}
+		return id, d, id != ""
 	}
 	if len(body) >= 6 {
 		id, _ = body[0].(string)
+		d.url, _ = body[4].(string)
 		if n, good := toUint(body[5]); good {
-			size = int64(n)
+			d.size = int64(n)
 		}
-		return id, size, id != ""
+		return id, d, id != ""
 	}
-	return "", 0, false
+	return "", pkDetails{}, false
 }
 
 // resolveInstalled returns installed versions for the given package names,
@@ -502,8 +512,9 @@ func (p PackageKit) Plan(ctx context.Context, selected []core.Update) (core.Plan
 func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.ProgressEvent, error) {
 	events := make(chan core.ProgressEvent, 64)
 
-	ids := make([]string, 0, len(plan.Selected))
-	for _, u := range plan.Selected {
+	members := pkPlanMembers(plan.Selected)
+	ids := make([]string, 0, len(members))
+	for _, u := range members {
 		if u.Ref != "" {
 			ids = append(ids, u.Ref)
 		}
@@ -556,7 +567,7 @@ func (PackageKit) Apply(ctx context.Context, plan core.Plan) (<-chan core.Progre
 		track.stopHooks()
 		if track.installStarted && pkIsLockError(err) {
 			track.send(core.ProgressEvent{Kind: core.EventStatus, Phase: "verifying installed packages…"})
-			if pkVerifyInstalled(ctx, plan.Selected, pkVerifyTimeout, pkVerifyInterval,
+			if pkVerifyInstalled(ctx, members, pkVerifyTimeout, pkVerifyInterval,
 				func(ctx context.Context, names []string) ([]string, error) {
 					return resolveInstalledIDs(ctx, conn, names)
 				}) {

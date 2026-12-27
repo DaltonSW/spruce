@@ -112,15 +112,16 @@ func (m *Model) reviewModalLayer() bloom.LayerNode {
 	var totalBytes int64
 	for _, s := range m.panelSources() {
 		ups := sel[s]
-		n := len(ups)
-		if n == 0 {
+		if len(ups) == 0 {
 			continue
 		}
-		total += n
+		n := 0
 		var bytes int64
 		for _, u := range ups {
+			n += u.PackageCount()
 			bytes += u.SizeBytes
 		}
+		total += n
 		totalBytes += bytes
 		line := fmt.Sprintf("%s  %s",
 			padRight(m.sourceLabel(s), 12),
@@ -193,13 +194,19 @@ func (m *Model) installModalLayer() bloom.LayerNode {
 	} else {
 		t := m.installTarget
 		u := t.update
-		line := fmt.Sprintf("%s  %s", padRight(m.sourceLabel(t.source), 12), u.Name)
+		line := fmt.Sprintf("%s  %s", padRight(m.sourceLabel(t.source), 12), u.DisplayName())
 		children = append(children, bloom.Auto(bloom.Text(line).NoWrap()))
 		ver := fmt.Sprintf("%s → %s", displayVersion(u.CurrentVersion), displayVersion(u.NewVersion))
 		if u.SizeBytes > 0 {
 			ver += sep + formatBytes(u.SizeBytes) + " to download"
 		}
 		children = append(children, bloom.Auto(bloom.Text(ver).Style(dimStyle)))
+		if summary := memberSummary(u, 8); summary != "" {
+			maxW := min(modalNoteWidth, max(m.width-12, 24))
+			for _, ln := range wrapLines(summary, maxW) {
+				children = append(children, bloom.Auto(bloom.Text(ln).Style(dimStyle)))
+			}
+		}
 	}
 	children = append(children, m.planNoteNodes()...)
 
