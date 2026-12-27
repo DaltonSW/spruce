@@ -8,7 +8,9 @@ import (
 
 	"bloomfx.dev/bloom"
 	"bloomfx.dev/bloom/fx"
+	"bloomfx.dev/bloom/on"
 	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"go.dalton.dog/spruce/internal/core"
@@ -252,39 +254,44 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 	return box
 }
 
-// globalLogPanelNode draws the activity log inside a Bloom box (migrated to
-// bloom.Viewport in the next commit).
+// globalLogPanelNode draws the activity log using bloom.Viewport with live
+// following, word wrapping, mouse text selection, draggable scrollbar, and a
+// clickable failures-only filter chip on the border.
 func (m *Model) globalLogPanelNode() bloom.Child {
-	right := ""
+	vp := bloom.Viewport(m.activeLogBuf()).
+		ID(idActivityLog).
+		At(m.logPos).
+		Follow().
+		Wrap(bloom.WrapWords).
+		Selectable().
+		OnScroll(func(p bloom.ViewportPos) tea.Cmd {
+			m.logPos = p
+			return nil
+		})
+
+	filterLabel := " all "
+	filterStyle := chipStyle
 	if m.logFailuresOnly {
-		right = " failures only"
+		filterLabel = " failures only "
+		filterStyle = chipActiveStyle
 	}
-	if m.logScroll > 0 {
-		right += fmt.Sprintf(" ↑ %d", m.logScroll)
-	}
-	if right != "" {
-		right += " "
-	}
+	filterChip := bloom.Text(filterLabel).
+		Style(filterStyle).
+		HoverStyle(chipHoverStyle).
+		Tooltip("Click or press f to toggle failures-only filter").
+		On(on.Click(func() tea.Cmd {
+			m.toggleLogFilter()
+			return nil
+		}))
 
-	body := bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
-		contentH := max(ctx.Height(), 1)
-		entries := m.visibleLog()
-		end := clampInt(len(entries)-m.logScroll, 0, len(entries))
-		start := max(end-contentH, 0)
-		rows := make([]bloom.Child, 0, end-start)
-		for _, e := range entries[start:end] {
-			line := m.sourceLabel(e.source) + " " + dimStyle.Render(stripCR(e.text))
-			rows = append(rows, bloom.Auto(bloom.Text(line).Truncate()))
-		}
-		if len(rows) == 0 {
-			return bloom.Text("")
-		}
-		return bloom.Column(rows...)
-	})
-
-	return bloom.Box(statusBoxStyle(colHelp), body).
+	return bloom.Box(statusBoxStyle(colHelp), vp).
 		Edge(bloom.Top, bloom.Start, panelTitleEdge(0, "Activity Log", "", "")).
-		Edge(bloom.Top, bloom.End, bloom.Text(right).Style(dimStyle))
+		Edge(bloom.Top, bloom.End, filterChip).
+		Edge(bloom.Right, bloom.Stretch,
+			bloom.ScrollbarOf(idActivityLog).
+				Style(scrollbarStyle).
+				HoverStyle(scrollbarHoverStyle),
+		)
 }
 
 // renderApplyRow draws one package line in an apply panel.

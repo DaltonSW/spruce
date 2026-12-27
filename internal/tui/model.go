@@ -244,9 +244,11 @@ type Model struct {
 	// of m.selected so a single-package install shows only that package.
 	applying map[string][]core.Update
 
-	// Activity log state.
+	// Activity log state backed by bloom.Viewport + bloom.Buffer.
 	globalLog       []logEntry
-	logScroll       int
+	logBuf          *bloom.Buffer
+	logErrBuf       *bloom.Buffer
+	logPos          bloom.ViewportPos
 	logFailuresOnly bool
 
 	// Flags from the CLI.
@@ -293,6 +295,9 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		offsets:          map[string]int{},
 		progress:         map[string]*srcState{},
 		planCache:        map[string]core.Plan{},
+		logBuf:           bloom.NewBuffer(""),
+		logErrBuf:        bloom.NewBuffer(""),
+		logPos:           bloom.ViewportEnd,
 		autoYes:          opts.AutoYes,
 		autoApplyPending: opts.AutoYes,
 		demo:             opts.Demo,
@@ -582,6 +587,12 @@ func (m *Model) seedApplyProgress() {
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.Cancel) {
+		// If text is selected with the mouse, ctrl+c copies instead of quitting.
+		if m.ui != nil {
+			if cmd := m.ui.CopySelection(); cmd != nil {
+				return m, cmd
+			}
+		}
 		m.cancel()
 		// During an active apply, wait briefly for backends to kill process
 		// groups / cancel D-Bus transactions before exiting. A second Ctrl+C
@@ -634,38 +645,54 @@ func (m *Model) isModalState() bool {
 	return false
 }
 
-// keyLog scrolls the activity log and toggles its filter.
+// toggleLogFilter flips the activity log between all entries and failures only,
+// re-pinning the viewport to the tail.
+func (m *Model) toggleLogFilter() {
+	m.logFailuresOnly = !m.logFailuresOnly
+	m.logPos = bloom.ViewportEnd
+}
+
+// keyLog scrolls the activity log viewport and toggles its filter.
 func (m *Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.LogFilter) {
-		m.logFailuresOnly = !m.logFailuresOnly
-		m.logScroll = 0
+		m.toggleLogFilter()
 		return m, nil
 	}
-	hi := m.logScrollMax()
-	page := m.logVisibleHeight()
+	var v bloom.ViewportView
+	var ok bool
+	if m.ui != nil && m.ui.Frame() != nil {
+		v, ok = m.ui.Frame().Viewport(idActivityLog)
+	}
+	if !ok {
+		// Fallback when no frame has been drawn yet (e.g. unit tests): solve
+		// the current layout to obtain real viewport geometry.
+		w, h := m.width, m.height
+		if w <= 0 {
+			w = 80
+		}
+		if h <= 0 {
+			h = 24
+		}
+		v, ok = bloom.Solve(w, h, m.layout()).Viewport(idActivityLog)
+	}
+	if !ok {
+		return m, nil
+	}
 	switch {
 	case key.Matches(msg, m.keys.Up):
-		m.logScroll = clampInt(m.logScroll+1, 0, hi)
+		m.logPos = v.Up(1)
 	case key.Matches(msg, m.keys.Down):
-		m.logScroll = clampInt(m.logScroll-1, 0, hi)
+		m.logPos = v.Down(1)
 	case key.Matches(msg, m.keys.PageUp):
-		m.logScroll = clampInt(m.logScroll+page, 0, hi)
+		m.logPos = v.PageUp()
 	case key.Matches(msg, m.keys.PageDown):
-		m.logScroll = clampInt(m.logScroll-page, 0, hi)
+		m.logPos = v.PageDown()
 	case key.Matches(msg, m.keys.Home):
-		m.logScroll = hi
+		m.logPos = v.Top()
 	case key.Matches(msg, m.keys.End):
-		m.logScroll = 0
+		m.logPos = bloom.ViewportEnd
 	}
 	return m, nil
-}
-
-func (m *Model) logVisibleHeight() int {
-	return max(m.logPanelContentHeight(), 0)
-}
-
-func (m *Model) logScrollMax() int {
-	return max(len(m.visibleLog())-m.logVisibleHeight(), 0)
 }
 
 // restartChecks returns from the Done screen to a fresh Selecting list,
@@ -1444,23 +1471,65 @@ func indexOfPkg(pkgs []core.Update, name string) int {
 
 func (m *Model) clearGlobalLog() {
 	m.globalLog = nil
-	m.logScroll = 0
+	if m.logBuf != nil {
+		m.logBuf.Clear()
+	}
+	if m.logErrBuf != nil {
+		m.logErrBuf.Clear()
+	}
+	m.logPos = bloom.ViewportEnd
 }
 
+func appendCappedLine(buf *bloom.Buffer, line string) {
+	if buf == nil {
+		return
+	}
+	buf.Append(line)
+	if over := buf.Len() - maxGlobalLogLines; over > 0 {
+		buf.Delete(bloom.Pos{}, bloom.Pos{Line: over})
+	}
+}
+
+// appendGlobalLog records one activity-log line (splitting multi-line messages
+// so embedded newlines become separate lines), keeping both the structured
+// slice and the bloom.Buffers bounded.
 func (m *Model) appendGlobalLog(source, text string, isError bool) {
+	if m.logBuf == nil {
+		m.logBuf = bloom.NewBuffer("")
+	}
+	if m.logErrBuf == nil {
+		m.logErrBuf = bloom.NewBuffer("")
+	}
+	label := m.sourceLabel(source)
 	for _, line := range strings.Split(strings.TrimRight(text, "\r\n"), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			continue
 		}
 		m.globalLog = append(m.globalLog, logEntry{source: source, text: line, isError: isError})
-		if m.logScroll > 0 && (!m.logFailuresOnly || isError) {
-			m.logScroll++
+		styled := label + " " + dimStyle.Render(stripCR(line))
+		appendCappedLine(m.logBuf, styled)
+		if isError {
+			appendCappedLine(m.logErrBuf, styled)
 		}
 	}
 	if len(m.globalLog) > maxGlobalLogLines {
 		m.globalLog = m.globalLog[len(m.globalLog)-maxGlobalLogLines:]
 	}
+}
+
+// activeLogBuf returns the bloom.Buffer for the current filter mode.
+func (m *Model) activeLogBuf() *bloom.Buffer {
+	if m.logFailuresOnly {
+		if m.logErrBuf == nil {
+			m.logErrBuf = bloom.NewBuffer("")
+		}
+		return m.logErrBuf
+	}
+	if m.logBuf == nil {
+		m.logBuf = bloom.NewBuffer("")
+	}
+	return m.logBuf
 }
 
 // visibleLog is the globalLog entries the current filter shows.

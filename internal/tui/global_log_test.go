@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
+	"bloomfx.dev/bloom"
 	tea "charm.land/bubbletea/v2"
 
 	"go.dalton.dog/spruce/internal/core"
@@ -47,10 +49,15 @@ func TestApplyEventGlobalLogFiltering(t *testing.T) {
 	if !m.globalLog[2].isError {
 		t.Errorf("EventError entry should be tagged isError")
 	}
+	if got, want := m.logBuf.Len(), 3; got != want {
+		t.Errorf("logBuf len = %d, want %d", got, want)
+	}
+	if got, want := m.logErrBuf.Len(), 1; got != want {
+		t.Errorf("logErrBuf len = %d, want %d", got, want)
+	}
 }
 
-// keys.LogFilter toggles failures-only; logScroll resets since the old offset
-// was counted against the other list.
+// keys.LogFilter toggles failures-only; logPos re-pins to the tail.
 func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.state = stateApplying
@@ -68,6 +75,9 @@ func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 	if !m.logFailuresOnly {
 		t.Fatalf("LogFilter should toggle logFailuresOnly on")
 	}
+	if m.logPos != bloom.ViewportEnd {
+		t.Fatalf("logPos should reset to ViewportEnd on filter toggle, got %+v", m.logPos)
+	}
 	visible := m.visibleLog()
 	if len(visible) != 1 || !visible[0].isError {
 		t.Fatalf("visibleLog() filtered = %+v, want just the one isError entry", visible)
@@ -83,82 +93,69 @@ func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 	}
 }
 
-// The global log aggregates every backend, so it's capped higher than a
-// single backend's own tail, but it must still be bounded.
+// The global log and its bloom.Buffer are both capped at maxGlobalLogLines.
 func TestGlobalLogBounded(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
-	for i := 0; i < 1005; i++ {
+	for range 1005 {
 		m.appendGlobalLog("npm", "line", false)
 	}
-	if len(m.globalLog) != 1000 {
-		t.Fatalf("globalLog len = %d, want 1000 (bounded)", len(m.globalLog))
+	if len(m.globalLog) != maxGlobalLogLines {
+		t.Fatalf("globalLog len = %d, want %d (bounded)", len(m.globalLog), maxGlobalLogLines)
+	}
+	if m.logBuf.Len() != maxGlobalLogLines {
+		t.Fatalf("logBuf len = %d, want %d (bounded)", m.logBuf.Len(), maxGlobalLogLines)
 	}
 }
 
-// New events while scrolled up mustn't yank the view back to the tail;
-// logScroll grows to keep the same lines on screen.
-func TestGlobalLogScrollPreservesPositionOnAppend(t *testing.T) {
-	m := New(context.TODO(), func() {}, Options{})
-	for i := 0; i < 20; i++ {
-		m.appendGlobalLog("npm", "line", false)
-	}
-	m.logScroll = 5
-	m.appendGlobalLog("npm", "new line", false)
-	if m.logScroll != 6 {
-		t.Fatalf("logScroll after append while scrolled = %d, want 6 (grew to hold position)", m.logScroll)
-	}
-
-	m.logScroll = 0
-	m.appendGlobalLog("npm", "another line", false)
-	if m.logScroll != 0 {
-		t.Fatalf("logScroll after append while pinned to tail = %d, want 0 (stays following)", m.logScroll)
-	}
-}
-
-// keyLog must clamp logScroll within [0, logScrollMax()] regardless of how
-// many times a scroll key fires.
+// keyLog scrolls the Bloom viewport cleanly between top and ViewportEnd without
+// outrunning the buffer bounds.
 func TestLogScrollClamping(t *testing.T) {
-	m := New(context.TODO(), func() {}, Options{})
+	m := gridModel(map[string]int{"brew": 2})
+	m.width, m.height = 100, 30
+	m.applying = m.selectionByBackend()
 	m.state = stateApplying
-	for i := 0; i < 20; i++ {
-		m.appendGlobalLog("npm", "line", false)
+	for i := range 40 {
+		m.appendGlobalLog("brew", fmt.Sprintf("line %02d", i), false)
 	}
+	// Render once so m.ui.Frame() has the Activity Log viewport geometry.
+	m.renderCurrentView()
 
 	up := tea.KeyPressMsg{Code: 'k', Text: "k"}
 	down := tea.KeyPressMsg{Code: 'j', Text: "j"}
 	home := tea.KeyPressMsg{Code: 'g', Text: "g"}
 	end := tea.KeyPressMsg{Code: 'G', Text: "G"}
 
-	tm, _ := m.keyLog(up)
-	m = tm.(*Model)
-	if m.logScroll != 1 {
-		t.Fatalf("logScroll after one Up = %d, want 1", m.logScroll)
+	// Starts following at the end.
+	if m.logPos != bloom.ViewportEnd {
+		t.Fatalf("initial logPos = %+v, want ViewportEnd", m.logPos)
 	}
 
-	// Home should jump straight to the max (can't scroll past the oldest line).
-	tm, _ = m.keyLog(home)
-	m = tm.(*Model)
-	want := m.logScrollMax()
-	if m.logScroll != want {
-		t.Fatalf("logScroll after Home = %d, want %d", m.logScroll, want)
-	}
-	// One more Up must not exceed that max.
-	tm, _ = m.keyLog(up)
-	m = tm.(*Model)
-	if m.logScroll != want {
-		t.Fatalf("logScroll after Up past max = %d, want clamped at %d", m.logScroll, want)
+	// Up moves away from ViewportEnd.
+	m.keyLog(up)
+	if m.logPos == bloom.ViewportEnd {
+		t.Fatalf("Up from ViewportEnd should scroll up into the buffer")
 	}
 
-	// End jumps back to 0, and Down from there must not go negative.
-	tm, _ = m.keyLog(end)
-	m = tm.(*Model)
-	if m.logScroll != 0 {
-		t.Fatalf("logScroll after End = %d, want 0", m.logScroll)
+	// Home jumps to line 0, and Up from there stays at line 0.
+	m.keyLog(home)
+	m.renderCurrentView()
+	if m.logPos.Line != 0 || m.logPos.Row != 0 {
+		t.Fatalf("Home should scroll to top, got %+v", m.logPos)
 	}
-	tm, _ = m.keyLog(down)
-	m = tm.(*Model)
-	if m.logScroll != 0 {
-		t.Fatalf("logScroll after Down past 0 = %d, want clamped at 0", m.logScroll)
+	m.keyLog(up)
+	if m.logPos.Line != 0 || m.logPos.Row != 0 {
+		t.Fatalf("Up at top should stay clamped at 0, got %+v", m.logPos)
+	}
+
+	// End jumps back to ViewportEnd, and Down from there stays at ViewportEnd.
+	m.keyLog(end)
+	m.renderCurrentView()
+	if m.logPos != bloom.ViewportEnd {
+		t.Fatalf("End should jump to ViewportEnd, got %+v", m.logPos)
+	}
+	m.keyLog(down)
+	if m.logPos != bloom.ViewportEnd {
+		t.Fatalf("Down at end should stay at ViewportEnd, got %+v", m.logPos)
 	}
 }
 
