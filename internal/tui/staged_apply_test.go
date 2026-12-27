@@ -171,10 +171,136 @@ func TestCondensedGroupDisplayAndModalCount(t *testing.T) {
 		t.Errorf("review modal should count all 3 underlying member packages:\n%s", rev)
 	}
 
-	m.state = stateApplying
-	m.applying = map[string][]core.Update{"system": {grouped}}
-	app := stripANSI(m.renderCurrentView())
+	mApp := New(context.TODO(), func() {}, Options{})
+	mApp.state = stateApplying
+	mApp.width, mApp.height = 100, 30
+	mApp.discovered = []string{"system"}
+	mApp.applying = map[string][]core.Update{"system": {grouped}}
+	app := stripANSI(mApp.renderCurrentView())
 	if !strings.Contains(app, "sssd (+2)") {
 		t.Errorf("applying view missing condensed display name:\n%s", app)
+	}
+}
+
+// Parallel downloads (e.g. dnf5 max_parallel_downloads) must all stay active
+// simultaneously with independent progress notes, stay pinned in first-started
+// order at the top of the panel without jumping when interleaved ItemProgress
+// events arrive, settle cleanly to fetched at 100%, and return to original
+// order once finished.
+func TestParallelDownloadsStayActiveAndStable(t *testing.T) {
+	m := gridModel(map[string]int{"system": 40})
+	m.width, m.height = 120, 30
+	m.applying = m.selectionByBackend()
+	m.state = stateApplying
+	pkgs := m.applying["system"]
+	for i := range pkgs {
+		pkgs[i].SizeBytes = 10_000_000
+	}
+
+	dl := func(idx int, frac float64) {
+		m.applyEvent(core.ProgressEvent{
+			Kind: core.EventProgress, Source: "system",
+			Item: pkgs[idx].Name, Fraction: frac, Stage: core.StageDownload,
+		})
+	}
+
+	// Start 3 scattered downloads in order: 35, 2, 25.
+	dl(35, 0.2)
+	dl(2, 0.5)
+	dl(25, 0.1)
+
+	st := m.progress["system"]
+	for _, idx := range []int{35, 2, 25} {
+		if got := pkgRowStatus(idx, pkgs[idx].Name, st); got != statActive {
+			t.Errorf("pkg %d status = %v, want statActive while downloading in parallel", idx, got)
+		}
+	}
+
+	// Each active row reads its own fraction, not the last event's st.fraction.
+	if got := applyActiveNote(pkgs[35], st); !strings.Contains(got, "20%") {
+		t.Errorf("pkg 35 note = %q, want 20%%", got)
+	}
+	if got := applyActiveNote(pkgs[2], st); !strings.Contains(got, "50%") {
+		t.Errorf("pkg 2 note = %q, want 50%%", got)
+	}
+	if got := applyActiveNote(pkgs[25], st); !strings.Contains(got, "10%") {
+		t.Errorf("pkg 25 note = %q, want 10%%", got)
+	}
+
+	// Active band stays in first-started order [35, 2, 25] regardless of which
+	// package fires the next interleaved progress chunk.
+	lineOf := func(view, needle string) int {
+		for i, ln := range strings.Split(stripANSI(view), "\n") {
+			if strings.Contains(ln, needle) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	v1 := m.renderCurrentView()
+	l35, l2, l25 := lineOf(v1, pkgs[35].Name), lineOf(v1, pkgs[2].Name), lineOf(v1, pkgs[25].Name)
+	if l35 < 0 || l2 != l35+1 || l25 != l2+1 {
+		t.Fatalf("expected consecutive pinned active rows [35,2,25], got lines %d, %d, %d:\n%s",
+			l35, l2, l25, stripANSI(v1))
+	}
+
+	// Interleaved chunks must not shift any row's line number.
+	dl(2, 0.6)
+	dl(35, 0.4)
+	dl(25, 0.8)
+	dl(2, 0.7)
+	v2 := m.renderCurrentView()
+	if lineOf(v2, pkgs[35].Name) != l35 || lineOf(v2, pkgs[2].Name) != l2 || lineOf(v2, pkgs[25].Name) != l25 {
+		t.Errorf("active rows jumped on interleaved progress:\nbefore:\n%s\nafter:\n%s",
+			stripANSI(v1), stripANSI(v2))
+	}
+
+	// Finishing pkg 2 (100%) moves it cleanly from statActive to statFetched
+	// right below the remaining active downloads [35, 25].
+	dl(2, 1.0)
+	if got := pkgRowStatus(2, pkgs[2].Name, st); got != statFetched {
+		t.Errorf("pkg 2 at 100%% status = %v, want statFetched", got)
+	}
+	ord := applyDisplayOrder(pkgs, st)
+	if ord[0] != 35 || ord[1] != 25 || ord[2] != 2 {
+		t.Errorf("display order after pkg 2 fetched = %v, want prefix [35 25 2]", ord[:5])
+	}
+
+	// Once the transaction finishes, rows settle back into original order.
+	m.applyEvent(core.ProgressEvent{Kind: core.EventDone, Source: "system", OK: true})
+	ord = applyDisplayOrder(pkgs, st)
+	for i := range pkgs {
+		if ord[i] != i {
+			t.Fatalf("post-done order[%d] = %d, want %d", i, ord[i], i)
+		}
+	}
+}
+
+// An unstaged sequential apply panel must preserve its settled scroll offset
+// across frames so Keep() never snaps back to 0 when the active item is
+// already visible.
+func TestUnstagedApplyPreservesScrollOffset(t *testing.T) {
+	m := gridModel(map[string]int{"brew": 30})
+	m.width, m.height = 100, 22
+	m.applying = m.selectionByBackend()
+	m.state = stateApplying
+	pkgs := m.applying["brew"]
+
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "brew", Item: pkgs[20].Name, Phase: "Upgrading"})
+	m.View()
+	lv1, ok := m.ui.Frame().List(applyListID("brew"))
+	if !ok || lv1.First == 0 {
+		t.Fatalf("expected scrolled list at pkg 20, got lv=%+v ok=%v", lv1, ok)
+	}
+
+	// Move active to an earlier item that is still inside the current window:
+	// First must stay at lv1.First rather than snapping back to 0.
+	inWindow := lv1.First + 1
+	m.applyEvent(core.ProgressEvent{Kind: core.EventPhase, Source: "brew", Item: pkgs[inWindow].Name, Phase: "Upgrading"})
+	m.View()
+	lv2, ok := m.ui.Frame().List(applyListID("brew"))
+	if !ok || lv2.First != lv1.First {
+		t.Errorf("scroll offset snapped from %d to %d for already-visible item %d", lv1.First, lv2.First, inWindow)
 	}
 }
