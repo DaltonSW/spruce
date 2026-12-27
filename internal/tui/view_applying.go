@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -118,7 +120,9 @@ func pkgRowStatus(i int, name string, st *srcState) pkgStat {
 		return statDone
 	case st.failed && name == st.item:
 		return statFailed
-	case st.item != "" && name == st.item:
+	case st.isDownloading(name):
+		return statActive
+	case st.item != "" && name == st.item && st.stage != core.StageDownload:
 		return statActive
 	case st.dlFrac == nil && st.seen[name]:
 		return statDone
@@ -130,6 +134,60 @@ func pkgRowStatus(i int, name string, st *srcState) pkgStat {
 		return statFetched
 	}
 	return statPending
+}
+
+// applyRowBucket assigns each status a display tier for staged backends so
+// failed and actively downloading/installing rows stay pinned at the top of
+// the panel rather than chasing scattered D-Bus signals up and down the list.
+func applyRowBucket(s pkgStat) int {
+	switch s {
+	case statFailed:
+		return 0
+	case statActive:
+		return 1
+	case statFetched:
+		return 2
+	case statPending:
+		return 3
+	default: // statDone
+		return 4
+	}
+}
+
+// applyDisplayOrder returns indices into pkgs in display order. Staged
+// backends (PackageKit) bucket rows by live status so parallel downloads and
+// out-of-order RPM installs never yank the viewport, settling back into
+// original order once finished (with failures first). Unstaged sequential
+// backends preserve their original order.
+func applyDisplayOrder(pkgs []core.Update, st *srcState) []int {
+	n := len(pkgs)
+	order := make([]int, n)
+	for i := range n {
+		order[i] = i
+	}
+	if st == nil || st.dlFrac == nil || n <= 1 {
+		return order
+	}
+	statuses := make([]pkgStat, n)
+	for i, u := range pkgs {
+		statuses[i] = pkgRowStatus(i, u.Name, st)
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		ba, bb := applyRowBucket(statuses[a]), applyRowBucket(statuses[b])
+		if ba != bb {
+			return cmp.Compare(ba, bb)
+		}
+		// Keep concurrently downloading rows in first-started order so existing
+		// active downloads stay on fixed lines as new ones start alongside them.
+		if statuses[a] == statActive && st.stage == core.StageDownload {
+			sa, sb := st.dlSeq[pkgs[a].Name], st.dlSeq[pkgs[b].Name]
+			if sa != sb {
+				return cmp.Compare(sa, sb)
+			}
+		}
+		return cmp.Compare(a, b)
+	})
+	return order
 }
 
 // activeRow is the index the panel keeps in view: the active package by name
@@ -180,17 +238,51 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 	contentW := max(colW-panelFrameW, 4)
 	barW := applyBarWidth(contentW)
 	nameW, newW := m.applyColWidthsForWidth(src, colW)
-	keep := activeRow(pkgs, st)
+	staged := st != nil && st.dlFrac != nil
+	order := applyDisplayOrder(pkgs, st)
 
-	pkgList := bloom.List(total, func(i int) bloom.Child {
+	offset := 0
+	if st != nil {
+		offset = clampInt(st.scrollOffset, 0, max(total-1, 0))
+	}
+	if !staged && (st == nil || !st.finished) && m.ui != nil && m.ui.Frame() != nil {
+		// Preserve the settled scroll offset across frames so Keep() scrolls
+		// minimally instead of snapping back to 0 when the active item is
+		// already visible.
+		if lv, ok := m.ui.Frame().List(listID); ok {
+			offset = clampInt(lv.First, 0, max(total-1, 0))
+		}
+	}
+
+	pkgList := bloom.List(total, func(pos int) bloom.Child {
+		idx := order[pos]
 		return bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
 			w := ctx.Width()
 			if w <= 0 {
 				w = contentW
 			}
-			return bloom.Text(m.renderApplyRow(i, pkgs[i], st, nameW, newW, barW, w)).NoWrap()
+			return bloom.Text(m.renderApplyRow(idx, pkgs[idx], st, nameW, newW, barW, w)).NoWrap()
 		})
-	}).Keep(keep).ID(listID)
+	}).Offset(offset).ID(listID)
+
+	if !staged && (st == nil || !st.finished) {
+		pkgList = pkgList.Keep(activeRow(pkgs, st))
+	}
+	if st != nil {
+		pkgList = pkgList.On(on.Scroll(func(_, dy int) tea.Cmd {
+			if m.ui != nil && m.ui.Frame() != nil {
+				if lv, ok := m.ui.Frame().List(listID); ok {
+					st.scrollOffset = lv.First
+				}
+			}
+			next := clampInt(st.scrollOffset+dy*3, 0, max(total-1, 0))
+			if next == st.scrollOffset {
+				return on.Pass
+			}
+			st.scrollOffset = next
+			return nil
+		}))
+	}
 
 	var body bloom.Child
 	if st != nil && st.failed && st.errText != "" {
@@ -243,10 +335,18 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 		running = true
 	}
 
+	sb := bloom.ScrollbarOf(listID).Style(scrollbarStyle).HoverStyle(scrollbarHoverStyle)
+	if st != nil {
+		sb = sb.OnScroll(func(first int) tea.Cmd {
+			st.scrollOffset = clampInt(first, 0, max(total-1, 0))
+			return nil
+		})
+	}
+
 	box := bloom.Box(boxStyle, body).
 		Edge(bloom.Top, bloom.Start, panelTitleEdge(index, src, m.sourceIcon(src), m.sourceColor(src))).
 		Edge(bloom.Top, bloom.End, bloom.Text(right).Style(dimStyle)).
-		Edge(bloom.Right, bloom.Stretch, bloom.ScrollbarOf(listID).Style(scrollbarStyle).HoverStyle(scrollbarHoverStyle))
+		Edge(bloom.Right, bloom.Stretch, sb)
 
 	if running {
 		box = box.BorderFx(m.borderLoop.Float(), fx.Comet{
@@ -341,10 +441,22 @@ func (m *Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, 
 }
 
 // applyActiveNote is the active package's phase plus, when the backend reports
-// numeric progress, downloaded/size and percent.
+// numeric progress, downloaded/size and percent. Concurrent staged downloads
+// read their own per-package fraction so parallel transfers don't cross-talk.
 func applyActiveNote(u core.Update, st *srcState) string {
 	note := st.phase
-	frac := clamp01(stFraction(st))
+	var frac float64
+	switch {
+	case st.isDownloading(u.Name):
+		note = "Downloading"
+		frac = clamp01(st.dlFrac[u.Name])
+	case st.dlFrac != nil && st.stage == core.StageInstall:
+		if st.pkgFrac != nil {
+			frac = clamp01(st.pkgFrac[u.Name])
+		}
+	default:
+		frac = clamp01(stFraction(st))
+	}
 	if frac <= 0 {
 		return note
 	}

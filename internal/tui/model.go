@@ -87,11 +87,16 @@ type srcState struct {
 	// Staged backends (PackageKit) fetch everything before installing anything.
 	stage         core.Stage
 	dlFrac        map[string]float64 // download-stage progress by name; nil if never staged
-	overall       float64            // whole-transaction progress from EventOverall
+	downloading   map[string]bool    // items currently mid-download (0 < dlFrac < 1)
+	dlSeq         map[string]int     // first-seen download order for stable active-band placement
+	dlSeqNext     int
+	overall       float64 // whole-transaction progress from EventOverall
 	hasOverall    bool
 	indeterminate bool          // true when EventOverall reports unknown progress (e.g. post-install hooks)
 	remaining     time.Duration // backend's own time-left estimate; 0 = unknown
 	logs          []string      // tail of this backend's raw output
+
+	scrollOffset int // persisted viewport offset for the apply panel's bloom.List
 
 	started     time.Time
 	statusSince time.Time // when st.status last changed
@@ -140,9 +145,43 @@ func (st *srcState) noteDownload(name string, frac float64) {
 	if st.dlFrac == nil {
 		st.dlFrac = map[string]float64{}
 	}
+	if st.dlSeq == nil {
+		st.dlSeq = map[string]int{}
+	}
+	if _, seen := st.dlSeq[name]; !seen {
+		st.dlSeqNext++
+		st.dlSeq[name] = st.dlSeqNext
+	}
 	if frac >= st.dlFrac[name] {
 		st.dlFrac[name] = frac
 	}
+}
+
+func (st *srcState) setDownloading(name string, active bool) {
+	if name == "" {
+		return
+	}
+	if active {
+		if st.downloading == nil {
+			st.downloading = map[string]bool{}
+		}
+		st.downloading[name] = true
+		return
+	}
+	delete(st.downloading, name)
+}
+
+// isDownloading reports whether name is currently transferring bytes during a
+// staged backend's download phase. Multiple items may be downloading at once
+// (e.g. dnf5 parallel downloads).
+func (st *srcState) isDownloading(name string) bool {
+	if st == nil || st.stage != core.StageDownload || st.finished || st.failed {
+		return false
+	}
+	if st.downloading[name] {
+		return true
+	}
+	return st.item == name && st.dlFrac[name] < 1
 }
 
 // downloaded is name's real download fraction; once the install stage starts
@@ -1398,6 +1437,9 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 		st.phase = ev.Phase
 		st.fraction = 0
 		st.stage = ev.Stage
+		if ev.Stage != core.StageDownload {
+			st.downloading = nil
+		}
 		switch {
 		case ev.Item != "" && ev.Stage == core.StageDownload:
 			st.item = ev.Item
@@ -1414,6 +1456,7 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 		if ev.Item != "" && ev.Stage == core.StageDownload {
 			st.item = ev.Item
 			st.noteDownload(ev.Item, ev.Fraction)
+			st.setDownloading(ev.Item, st.dlFrac[ev.Item] < 1)
 		} else if ev.Item != "" {
 			st.item = ev.Item
 			st.markSeen(ev.Item)
@@ -1455,6 +1498,7 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 		} else {
 			st.failed = true
 			st.errText = ev.Text
+			st.downloading = nil
 		}
 		st.appendLog("✗ " + ev.Text)
 		m.appendGlobalLog(ev.Source, "✗ "+ev.Text, true)
@@ -1471,6 +1515,7 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 	case core.EventDone:
 		st.finished = true
 		st.indeterminate = false
+		st.downloading = nil
 		st.phase = "Done"
 		if st.finishedAt.IsZero() {
 			st.finishedAt = time.Now()
