@@ -68,6 +68,22 @@ func TestPkVerifyInstalled(t *testing.T) {
 	if verify(func(int) ([]string, error) { return complete[:3], nil }) {
 		t.Error("verified with one arch missing")
 	}
+	// Condensed groups must verify every underlying member, not just the group row.
+	grouped := []core.Update{
+		{
+			Name:    "llvm-libs",
+			Ref:     selected[1].Ref,
+			Members: selected[1:3],
+		},
+	}
+	if !pkVerifyInstalled(context.Background(), grouped, 50*time.Millisecond, time.Millisecond,
+		func(context.Context, []string) ([]string, error) { return complete, nil }) {
+		t.Error("grouped multilib update not verified when both arches installed")
+	}
+	if pkVerifyInstalled(context.Background(), grouped, 10*time.Millisecond, time.Millisecond,
+		func(context.Context, []string) ([]string, error) { return complete[:3], nil }) {
+		t.Error("grouped multilib update verified with i686 member missing")
+	}
 	if verify(func(int) ([]string, error) { return complete, errors.New("locked") }) {
 		t.Error("verified from a failed lookup")
 	}

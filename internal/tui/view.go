@@ -581,9 +581,14 @@ func (m *Model) selectingRowNode(src string, r row, i int, isCursor bool, nameW,
 		check = renderedCheck
 	}
 
+	nameNode := bloom.Text(r.update.DisplayName()).Truncate().HoverStyle(rowHoverStyle)
+	if tip := memberSummary(r.update, 10); tip != "" {
+		nameNode = nameNode.Tooltip(tip)
+	}
+
 	cells := []bloom.Child{
 		bloom.Fixed(6, bloom.Text(cursor+check+" ").NoWrap()),
-		bloom.Fixed(nameW, bloom.Text(r.update.Name).Truncate().HoverStyle(rowHoverStyle)),
+		bloom.Fixed(nameW, nameNode),
 		bloom.Fixed(2, nil),
 		bloom.Fixed(curW, bloom.Text(displayVersion(r.update.CurrentVersion)).Style(dimStyle).Truncate()),
 		bloom.Fixed(3, bloom.Text(renderedArrow).NoWrap()),
@@ -628,7 +633,7 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 	const overhead = 2 + 3 + 1 + 2 + 3 // cursor, check, space, gap, " → "
 	pinSlack := 0
 	for _, r := range rs {
-		if w := plainWidth(r.update.Name); w > nameW {
+		if w := plainWidth(r.update.DisplayName()); w > nameW {
 			nameW = w
 		}
 		if w := plainWidth(displayVersion(r.update.CurrentVersion)); w > curW {

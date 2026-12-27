@@ -120,10 +120,13 @@ func pkgRowStatus(i int, name string, st *srcState) pkgStat {
 		return statFailed
 	case st.item != "" && name == st.item:
 		return statActive
-	case st.seen[name]:
+	case st.dlFrac == nil && st.seen[name]:
 		return statDone
 	}
 	if _, ok := st.dlFrac[name]; ok {
+		return statFetched
+	}
+	if st.dlFrac != nil && st.seen[name] {
 		return statFetched
 	}
 	return statPending
@@ -314,7 +317,7 @@ func (m *Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, 
 		icon = dimStyle.Render("○")
 	}
 
-	name := padRight(truncate(u.Name, nameW), nameW)
+	name := padRight(truncate(u.DisplayName(), nameW), nameW)
 	nv := padRight(truncate(displayVersion(u.NewVersion), newW), newW)
 	line := fmt.Sprintf("%s %s  %s", icon, name, dimStyle.Render(nv))
 
@@ -494,7 +497,7 @@ func (m *Model) applyColWidthsForWidth(src string, totalW int) (nameW, newW int)
 func applyColumns(pkgs []core.Update, innerW int) (nameW, newW int) {
 	const overhead = 1 + 1 + 2 // icon, space, gap
 	for _, u := range pkgs {
-		if w := plainWidth(u.Name); w > nameW {
+		if w := plainWidth(u.DisplayName()); w > nameW {
 			nameW = w
 		}
 		if w := plainWidth(displayVersion(u.NewVersion)); w > newW {
@@ -614,6 +617,9 @@ func rowFraction(status pkgStat, name string, st *srcState) float64 {
 	case statDone:
 		return 1.0
 	case statFetched:
+		if st != nil && st.pkgFrac != nil && st.pkgFrac[name] > 0 {
+			return clamp01(0.5 + 0.5*st.pkgFrac[name])
+		}
 		return 0.5 * st.downloaded(name)
 	case statActive, statFailed:
 		if st == nil {

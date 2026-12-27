@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -20,10 +21,32 @@ type Update struct {
 	SizeBytes int64  // download size if known, else 0
 	Pinned    bool
 	Kind      string // "package", "cask", "formula", "app", "snap", ...
+
+	// Members holds the underlying packages when a backend condenses related
+	// subpackages (e.g. RPM/deb packages built from the same source package, or
+	// multilib twins) into one row. Nil/empty for standalone updates.
+	Members []Update
 }
 
 // ID is a stable identifier for selection bookkeeping in the UI.
 func (u Update) ID() string { return u.Source + "/" + u.Name }
+
+// DisplayName returns Name annotated with (+N) when this update condenses
+// multiple underlying packages.
+func (u Update) DisplayName() string {
+	if len(u.Members) > 1 {
+		return fmt.Sprintf("%s (+%d)", u.Name, len(u.Members)-1)
+	}
+	return u.Name
+}
+
+// PackageCount returns the number of underlying packages represented by u.
+func (u Update) PackageCount() int {
+	if len(u.Members) > 1 {
+		return len(u.Members)
+	}
+	return 1
+}
 
 // Plan is what Apply would do — fuel for the review/confirm screen.
 type Plan struct {

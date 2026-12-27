@@ -8,6 +8,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/dustin/go-humanize"
 	colorful "github.com/lucasb-eyer/go-colorful"
+
+	"go.dalton.dog/spruce/internal/core"
 )
 
 // gradientText renders s with a per-rune left-to-right gradient from
@@ -154,4 +156,38 @@ func wrapLines(s string, w int) []string {
 	}
 	wrapped := lipgloss.NewStyle().Width(w).Render(s)
 	return strings.Split(wrapped, "\n")
+}
+
+// memberSummary formats the underlying member packages of a condensed update
+// for tooltips and confirmation modals (e.g. "Includes 10 packages: a, b, ...").
+func memberSummary(u core.Update, maxShown int) string {
+	if len(u.Members) <= 1 {
+		return ""
+	}
+	// Label duplicate multilib names with their arch from Ref when available.
+	nameCounts := make(map[string]int, len(u.Members))
+	for _, m := range u.Members {
+		nameCounts[m.Name]++
+	}
+	labels := make([]string, 0, len(u.Members))
+	for _, m := range u.Members {
+		lbl := m.Name
+		if nameCounts[m.Name] > 1 {
+			if parts := strings.Split(m.Ref, ";"); len(parts) > 2 && parts[2] != "" {
+				lbl += " (" + parts[2] + ")"
+			}
+		}
+		labels = append(labels, lbl)
+	}
+	shown := labels
+	extra := 0
+	if maxShown > 0 && len(labels) > maxShown {
+		shown = labels[:maxShown]
+		extra = len(labels) - maxShown
+	}
+	text := fmt.Sprintf("Includes %d packages: %s", len(u.Members), strings.Join(shown, ", "))
+	if extra > 0 {
+		text += fmt.Sprintf(", +%d more", extra)
+	}
+	return text
 }
