@@ -307,7 +307,7 @@ func TestReviewModal(t *testing.T) {
 		m.selected[r.update.ID()] = false
 	}
 
-	modal := stripANSI(m.reviewModal())
+	modal := stripANSI(bloom.Render(80, 24, bloom.Overlay(bloom.Text(""), m.reviewModalLayer())))
 	if !strings.Contains(modal, "Apply updates?") {
 		t.Errorf("modal missing title:\n%s", modal)
 	}
@@ -330,6 +330,29 @@ func TestReviewModal(t *testing.T) {
 		if w := lipgloss.Width(ln); w > m.width {
 			t.Errorf("review line %d width %d exceeds %d", i, w, m.width)
 		}
+	}
+}
+
+// Clicking buttons inside the review modal triggers their handlers via Bloom.
+func TestReviewModalMouseButtons(t *testing.T) {
+	m := gridModel(map[string]int{"system": 3})
+	m.openReview(m.selectionByBackend())
+	m.View() // draw frame so m.ui.Click has geometry
+
+	// Click Dry-run button inside modal.
+	if _, ok := m.ui.Click(idBtnDryRun); !ok {
+		t.Fatal("dry-run button not found in modal frame")
+	}
+	if !m.dryRun {
+		t.Fatal("clicking dry-run button should enable dry-run")
+	}
+
+	// Click Cancel button inside modal.
+	if _, ok := m.ui.Click(idBtnCancel); !ok {
+		t.Fatal("cancel button not found in modal frame")
+	}
+	if m.state != stateSelecting {
+		t.Fatalf("clicking cancel should return to stateSelecting, got %v", m.state)
 	}
 }
 

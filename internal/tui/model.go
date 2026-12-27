@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -251,6 +252,9 @@ type Model struct {
 	logPos          bloom.ViewportPos
 	logFailuresOnly bool
 
+	// Transient toast notifications.
+	toasts []*toastItem
+
 	// Flags from the CLI.
 	autoYes          bool // -y
 	autoApplyPending bool // one-shot -y trigger for the initial startup check
@@ -342,6 +346,16 @@ func (m *Model) animating() bool {
 		m.planning || len(m.checking) > 0
 }
 
+// notify pushes a toast notification that auto-hides after 3 seconds.
+func (m *Model) notify(text string) tea.Cmd {
+	t := &toastItem{
+		text:     text,
+		presence: anim.NewPresence(anim.Duration(200 * time.Millisecond)),
+	}
+	m.toasts = append(m.toasts, t)
+	return t.presence.ShowFor(3 * time.Second)
+}
+
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
@@ -353,6 +367,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		_, cmd := m.handleKey(msg)
 		cmds = append(cmds, cmd)
+
+	case bloom.CopyMsg:
+		if len(msg.Text) > 0 {
+			cmds = append(cmds, m.notify(fmt.Sprintf("Copied %d characters", len(msg.Text))))
+		}
 
 	case tickMsg:
 		m.tick++
@@ -407,9 +426,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateVer = &msg.result
 	}
 
-	// Drive bloom animations (border loop) and Root (layout animation,
+	// Drive bloom animations (border loop, toasts) and Root (layout animation,
 	// tooltips, hover, mouse handlers).
 	cmds = append(cmds, anim.Update(msg, &m.borderLoop))
+	for _, t := range m.toasts {
+		cmds = append(cmds, t.presence.Update(msg))
+	}
+	m.toasts = slices.DeleteFunc(m.toasts, func(t *toastItem) bool { return !t.presence.Visible() })
 	cmds = append(cmds, m.ui.Update(msg))
 
 	// Keep m.focus aligned if a mouse click focused a panel via WithFocus.
@@ -729,6 +752,7 @@ func (m *Model) restartChecks() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(
 		startRescanCmd(m.ctx, backends, m.checkGen),
 		m.ensureTick(),
+		m.notify("Rescanning package managers…"),
 	)
 }
 
@@ -871,17 +895,21 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.setAll(false)
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
+		if m.dryRun {
+			return m, m.notify("Dry-run enabled")
+		}
+		return m, m.notify("Dry-run disabled")
 	case key.Matches(msg, m.keys.Review):
 		if m.anySelected() {
 			sel := m.selectionByBackend()
 			if m.blockOnChecking(sel) {
-				return m, nil
+				return m, m.notify("Wait for " + m.checkWait + " to finish checking")
 			}
 			return m.openReview(sel)
 		}
 	case key.Matches(msg, m.keys.InstallPanel):
 		if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
-			return m, nil
+			return m, m.notify("Wait for " + m.checkWait + " to finish checking")
 		}
 		// N, then a, then Enter in one keystroke.
 		m.setAll(false)
@@ -892,7 +920,7 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Install):
 		if r, ok := m.currentRow(); ok {
 			if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
-				return m, nil
+				return m, m.notify("Wait for " + m.checkWait + " to finish checking")
 			}
 			return m.openInstallOne(r)
 		}

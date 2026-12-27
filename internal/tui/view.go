@@ -187,13 +187,16 @@ func (m *Model) layout() bloom.Child {
 	var layers []bloom.LayerNode
 	switch m.state {
 	case stateReviewing:
-		layers = append(layers, bloom.Layer(bloom.Text(m.reviewModal()).NoWrap()))
+		layers = append(layers, m.reviewModalLayer())
 	case stateConfirmInstall:
-		layers = append(layers, bloom.Layer(bloom.Text(m.installModal()).NoWrap()))
+		layers = append(layers, m.installModalLayer())
 	case stateBrewAsk:
-		layers = append(layers, bloom.Layer(bloom.Text(m.brewAskModal()).NoWrap()))
+		layers = append(layers, m.brewAskModalLayer())
 	case stateManageBackends:
-		layers = append(layers, bloom.Layer(bloom.Text(m.manageBackendsModal()).NoWrap()))
+		layers = append(layers, m.manageBackendsModalLayer())
+	}
+	if len(m.toasts) > 0 {
+		layers = append(layers, m.toastsLayer())
 	}
 
 	return bloom.Overlay(bloom.MinSize(40, 10, base), layers...)
@@ -278,7 +281,7 @@ func (m *Model) selectingStatusNode() bloom.Child {
 				Tooltip("Click or press d to toggle dry-run").
 				On(on.Click(func() tea.Cmd {
 					m.dryRun = !m.dryRun
-					return nil
+					return m.notify("Dry-run disabled")
 				})),
 		))
 	}
@@ -316,12 +319,6 @@ func (m *Model) renderCurrentView() string {
 		h = 24
 	}
 	return m.ui.Render(w, h, m.layout())
-}
-
-// viewSelecting renders the Selecting view for legacy modal compositors until
-// modals are migrated to Bloom layers.
-func (m *Model) viewSelecting() string {
-	return m.renderCurrentView()
 }
 
 // panelSources is every detected backend, even those still checking or with
@@ -616,7 +613,7 @@ func (m *Model) selectingRowNode(src string, r row, i int, isCursor bool, nameW,
 			m.focusSource(src)
 			m.setCursor(src, i)
 			if m.blockOnChecking(map[string][]core.Update{src: nil}) {
-				return nil
+				return m.notify("Wait for " + m.checkWait + " to finish checking")
 			}
 			_, cmd := m.openInstallOne(r)
 			return cmd
