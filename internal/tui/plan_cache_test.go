@@ -15,7 +15,7 @@ func TestOnPlansResolvedCachesSingles(t *testing.T) {
 	tm, _ := m.onPlansResolved(plansResolvedMsg{plans: map[string]core.Plan{
 		"brew": {Backend: "brew", Selected: []core.Update{u}, Notes: []string{"also vim"}},
 	}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if _, ok := m.planCache[u.ID()]; !ok {
 		t.Fatalf("single-package plan not cached under %q: %+v", u.ID(), m.planCache)
@@ -34,7 +34,7 @@ func TestOnPlansResolvedSkipsMultiPackage(t *testing.T) {
 	tm, _ := m.onPlansResolved(plansResolvedMsg{plans: map[string]core.Plan{
 		"brew": {Backend: "brew", Selected: ups},
 	}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if len(m.planCache) != 0 {
 		t.Errorf("multi-package plan should not be cached: %+v", m.planCache)
@@ -49,7 +49,7 @@ func TestStartPlanningCacheHit(t *testing.T) {
 	m.planCache[u.ID()] = cached
 
 	tm, cmd := m.startPlanning(map[string][]core.Update{"brew": {u}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if m.planning {
 		t.Error("cache hit should not enter the planning (spinner) state")
@@ -70,7 +70,7 @@ func TestStartPlanningCacheMiss(t *testing.T) {
 	t.Run("uncached single", func(t *testing.T) {
 		m := gridModel(map[string]int{"brew": 1})
 		tm, cmd := m.startPlanning(map[string][]core.Update{"brew": {u}})
-		m = tm.(Model)
+		m = tm.(*Model)
 		if !m.planning || cmd == nil {
 			t.Errorf("uncached single should resolve: planning=%v cmd=%v", m.planning, cmd != nil)
 		}
@@ -82,7 +82,7 @@ func TestStartPlanningCacheMiss(t *testing.T) {
 		m.planCache[u.ID()] = core.Plan{Selected: []core.Update{u}}
 		m.planCache[v.ID()] = core.Plan{Selected: []core.Update{v}}
 		tm, cmd := m.startPlanning(map[string][]core.Update{"brew": {u, v}})
-		m = tm.(Model)
+		m = tm.(*Model)
 		if !m.planning || cmd == nil {
 			t.Errorf("multi-package selection should resolve even if each item is cached")
 		}
@@ -98,7 +98,7 @@ func TestRestartChecksClearsPlanCache(t *testing.T) {
 	m.planCache[u.ID()] = core.Plan{Selected: []core.Update{u}}
 
 	tm, _ := m.restartChecks()
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if len(m.planCache) != 0 {
 		t.Errorf("restartChecks should clear planCache, got %+v", m.planCache)
@@ -114,7 +114,7 @@ func TestOnPlansResolvedSkipsFailedPlanCache(t *testing.T) {
 		plans:    map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{u}, Notes: []string{"could not preview: boom"}}},
 		planErrs: map[string]bool{"brew": true},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if len(m.planCache) != 0 {
 		t.Errorf("failed plan should not be cached: %+v", m.planCache)

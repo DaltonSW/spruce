@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"bloomfx.dev/bloom"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/table"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"go.dalton.dog/spruce/internal/config"
 	"go.dalton.dog/spruce/internal/core"
@@ -145,6 +147,9 @@ type Model struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	ui       *bloom.Root
+	focusMgr bloom.Focus
+
 	state         state
 	width, height int
 
@@ -243,8 +248,8 @@ type Options struct {
 
 // New builds the initial model. ctx is cancelled when the user quits, which
 // aborts any in-flight backend work.
-func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
-	return Model{
+func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
+	m := &Model{
 		ctx:              ctx,
 		cancel:           cancel,
 		state:            stateDiscovering,
@@ -266,6 +271,15 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) Model {
 		cfg:              opts.Config,
 		ticking:          true, // Init starts the tick loop
 	}
+	m.ui = bloom.New(
+		bloom.WithFocus(&m.focusMgr),
+		bloom.WithColors(nil, lipgloss.Color(background)),
+		bloom.WithTooltips(bloom.Tooltips{
+			Delay: 350 * time.Millisecond,
+			Warm:  400 * time.Millisecond,
+		}),
+	)
+	return m
 }
 
 var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -282,8 +296,8 @@ func (m Model) borderPhase() float64 {
 	return float64(m.tick) * (0.9 / animFPS)
 }
 
-func (m Model) Init() tea.Cmd {
-	return tea.Batch(availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd())
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(m.ui.Init(), availableCmd(m.demo), checkVersionCmd(m.ctx, m.version), tickCmd())
 }
 
 // animating reports whether anything on screen needs the spinner/gradient
@@ -293,73 +307,77 @@ func (m Model) animating() bool {
 		m.planning || len(m.checking) > 0
 }
 
-func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+
 	switch msg := msg.(type) {
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.syncAllPanels()
-		return m, nil
 
 	case tea.KeyPressMsg:
-		return m.handleKey(msg)
+		_, cmd := m.handleKey(msg)
+		cmds = append(cmds, cmd)
 
 	case tickMsg:
 		m.tick++
 		if m.animating() {
-			return m, tickCmd()
+			cmds = append(cmds, tickCmd())
+		} else {
+			m.ticking = false
 		}
-		m.ticking = false
-		return m, nil
 
 	case availableMsg:
-		return m.onAvailable(msg)
+		_, cmd := m.onAvailable(msg)
+		cmds = append(cmds, cmd)
 
 	case checkStreamMsg:
-		return m, waitForCheck(msg.ch)
+		cmds = append(cmds, waitForCheck(msg.ch))
 
 	case checkedMsg:
-		return m.onChecked(msg)
+		_, cmd := m.onChecked(msg)
+		cmds = append(cmds, cmd)
 
 	case checkDoneMsg:
-		return m.onCheckDone()
+		_, cmd := m.onCheckDone()
+		cmds = append(cmds, cmd)
 
 	case applyReadyMsg:
 		m.applyCh = msg.ch
-		return m, waitForEvent(m.applyCh)
+		cmds = append(cmds, waitForEvent(m.applyCh))
 
 	case applyEventMsg:
 		m.applyEvent(msg.ev)
-		return m, waitForEvent(m.applyCh)
+		cmds = append(cmds, waitForEvent(m.applyCh))
 
 	case applyDoneMsg:
 		if m.cancelling {
 			return m, tea.Quit
 		}
 		m.state = stateDone
-		return m, nil
 
 	case cancelTimeoutMsg:
 		if m.cancelling {
 			return m, tea.Quit
 		}
-		return m, nil
 
 	case plansResolvedMsg:
-		return m.onPlansResolved(msg)
+		_, cmd := m.onPlansResolved(msg)
+		cmds = append(cmds, cmd)
 
 	case versionCheckedMsg:
 		m.updateVer = &msg.result
-		return m, nil
 	}
 
-	return m, nil
+	cmds = append(cmds, m.ui.Update(msg))
+	return m, tea.Batch(cmds...)
 }
 
 // onPlansResolved stores the resolved plans and derives the apply selection.
 // If the user already committed to apply (-y, or Apply pressed before planning
 // finished), it launches the apply now.
-func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
+func (m *Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	if msg.seq != m.planSeq {
 		return m, nil
 	}
@@ -388,7 +406,7 @@ func (m Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 
 // beginApply is the single choke point for every apply key press. It gates on
 // brew's ask-mode consent before handing off to startApply.
-func (m Model) beginApply() (tea.Model, tea.Cmd) {
+func (m *Model) beginApply() (tea.Model, tea.Cmd) {
 	if m.needsBrewAsk() {
 		m.brewAskReturn = m.state
 		m.state = stateBrewAsk
@@ -415,7 +433,7 @@ func (m Model) needsBrewAsk() bool {
 //
 // m.applying is seeded here (not left for onPlansResolved) so the screen
 // doesn't briefly show "Nothing to apply." while plans resolve.
-func (m Model) startApply() (tea.Model, tea.Cmd) {
+func (m *Model) startApply() (tea.Model, tea.Cmd) {
 	m.applying = m.pendingApplySelection()
 	m.state = stateApplying
 	m.installTarget = nil
@@ -463,7 +481,7 @@ func (m *Model) seedApplyProgress() {
 	}
 }
 
-func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.Cancel) {
 		m.cancel()
 		// During an active apply, wait briefly for backends to kill process
@@ -502,7 +520,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // keyLog scrolls the activity log and toggles its filter.
-func (m Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.LogFilter) {
 		m.logFailuresOnly = !m.logFailuresOnly
 		// The old offset was counted against the other list; re-pin to the tail.
@@ -542,7 +560,7 @@ func (m Model) logScrollMax() int {
 
 // restartChecks returns from the Done screen to a fresh Selecting list,
 // re-running Check on every discovered backend.
-func (m Model) restartChecks() (tea.Model, tea.Cmd) {
+func (m *Model) restartChecks() (tea.Model, tea.Cmd) {
 	backends := make([]core.Backend, 0, len(m.discovered))
 	for _, name := range m.discovered {
 		if b := m.byName[name]; b != nil {
@@ -579,7 +597,7 @@ func (m Model) restartChecks() (tea.Model, tea.Cmd) {
 // rows instead of re-running Check, pruning only cleanly applied packages so
 // failures can be retried. Dry runs never mutated the system, so nothing is
 // pruned.
-func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
+func (m *Model) returnToUpdates() (tea.Model, tea.Cmd) {
 	// A backend-wide failure (st.failed) means nothing ran, so keep all its
 	// items; otherwise keep only the items that individually errored.
 	if !m.dryRun {
@@ -632,7 +650,7 @@ func (m Model) returnToUpdates() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.checkWait = ""
 	switch {
 	case key.Matches(msg, m.keys.Quit):
@@ -758,7 +776,7 @@ func (m *Model) cancelPlanning() {
 
 // startPlanning resolves the Plan for sel: instantly when fully cached,
 // otherwise in the background until plansResolvedMsg lands.
-func (m Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd) {
+func (m *Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd) {
 	m.cancelPlanning()
 	if plans, ok := m.cachedPlans(sel); ok {
 		m.plans = plans
@@ -810,7 +828,7 @@ func (m *Model) setFocus(i int) {
 	m.syncTable(m.focusedSource())
 }
 
-func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
 		m.cancelPlanning()
@@ -828,7 +846,7 @@ func (m Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // keyConfirmInstall handles the single-package confirmation modal.
-func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
 		m.cancelPlanning()
@@ -849,7 +867,7 @@ func (m Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // keyBrewAsk handles the brew ask-mode consent dialog.
-func (m Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
 		m.state = m.brewAskReturn
@@ -869,7 +887,7 @@ func (m Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // keyManageBackends handles the manage-backends screen.
-func (m Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Back):
 		m.state = stateSelecting
@@ -922,9 +940,9 @@ func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 	}
 	m.state = stateSelecting
 	if len(toCheck) == 0 {
-		return *m, nil
+		return m, nil
 	}
-	return *m, tea.Batch(startCheckCmd(m.ctx, toCheck, m.checkGen), m.ensureTick())
+	return m, tea.Batch(startCheckCmd(m.ctx, toCheck, m.checkGen), m.ensureTick())
 }
 
 func (m *Model) bumpCheckGen(name string) {
@@ -998,7 +1016,7 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	r := msg.result
 	name := r.Backend.Name()
 	if msg.gen != m.checkGen[name] || m.cfg.IsIgnored(name) {
-		return *m, waitForCheck(msg.ch)
+		return m, waitForCheck(msg.ch)
 	}
 	if !msg.partial {
 		delete(m.checking, name)
@@ -1032,14 +1050,14 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.syncAllPanels()
-	return *m, waitForCheck(msg.ch)
+	return m, waitForCheck(msg.ch)
 }
 
 // onCheckDone fires once a check stream closes; -y auto-applies once after
 // the initial startup checks finish.
 func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
 	if len(m.checking) > 0 {
-		return *m, nil
+		return m, nil
 	}
 	if m.autoApplyPending {
 		m.autoApplyPending = false
@@ -1051,10 +1069,10 @@ func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
 			m.state = stateApplying
 			planCtx, cancel := context.WithCancel(m.ctx)
 			m.planCancel = cancel
-			return *m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName), m.ensureTick())
+			return m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName), m.ensureTick())
 		}
 	}
-	return *m, nil
+	return m, nil
 }
 
 // --- selection helpers -----------------------------------------------------

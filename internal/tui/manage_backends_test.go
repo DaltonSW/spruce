@@ -22,7 +22,7 @@ func TestOnAvailableSkipsIgnoredBackend(t *testing.T) {
 
 	backends := []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}
 	tm, _ := m.onAvailable(availableMsg{backends: backends})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if len(m.discovered) != 1 || m.discovered[0] != "brew" {
 		t.Errorf("discovered = %v, want just [brew]", m.discovered)
@@ -43,7 +43,7 @@ func TestToggleIgnoredRoundTrip(t *testing.T) {
 
 	backends := []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}
 	tm, _ := m.onAvailable(availableMsg{backends: backends})
-	m = tm.(Model)
+	m = tm.(*Model)
 	m.rows = append(m.rows, row{source: "npm", update: core.Update{Name: "left-pad", Source: "npm"}})
 	m.selected["npm/left-pad"] = true
 
@@ -92,7 +92,7 @@ func TestSaveConfigCmdDoesNotRaceWithToggle(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	var wg sync.WaitGroup
 	for range 20 {
@@ -113,7 +113,7 @@ func TestIgnoredBackendInFlightCheckDropped(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{Demo: true})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	m.toggleIgnored("npm")
 
@@ -125,7 +125,7 @@ func TestIgnoredBackendInFlightCheckDropped(t *testing.T) {
 			Updates: []core.Update{{Name: "typescript", Source: "npm"}},
 		},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if len(m.rows) != 0 {
 		t.Errorf("ignored backend's late check added rows: %+v", m.rows)
@@ -144,17 +144,17 @@ func TestConcurrentCheckStreamsDrainIndependently(t *testing.T) {
 	})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	ch1 := make(chan checkItem, 1)
 	ch2 := make(chan checkItem, 1)
 
 	// Startup stream registers ch1; un-ignoring npm starts a second stream ch2.
 	tm, cmd1 := m.Update(checkStreamMsg{ch: ch1})
-	m = tm.(Model)
+	m = tm.(*Model)
 	m.toggleIgnored("npm")
 	tm, cmd2 := m.Update(checkStreamMsg{ch: ch2})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	ch1 <- checkItem{result: checkResult{Backend: fakeBackend{"brew"}, Updates: []core.Update{{Name: "ripgrep", Source: "brew"}}}, gen: m.checkGen["brew"]}
 	close(ch1)
@@ -165,11 +165,11 @@ func TestConcurrentCheckStreamsDrainIndependently(t *testing.T) {
 	for _, cmd := range []func() any{func() any { return cmd1() }, func() any { return cmd2() }} {
 		msg := cmd()
 		tm, next := m.Update(msg)
-		m = tm.(Model)
+		m = tm.(*Model)
 		if next == nil {
 			t.Fatal("expected follow-up waitForCheck command after checkedMsg")
 		}
-		if _, ok := next().(checkDoneMsg); !ok {
+		if !containsCheckDone(next()) {
 			t.Fatalf("expected checkDoneMsg after stream close")
 		}
 	}
@@ -184,13 +184,13 @@ func TestOnCheckedClearsPreviousError(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{Demo: true})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"npm"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	tm, _ = m.onChecked(checkedMsg{
 		gen:    m.checkGen["npm"],
 		result: checkResult{Backend: fakeBackend{"npm"}, Err: errors.New("offline")},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.errs["npm"] == "" {
 		t.Fatal("expected error to be recorded")
 	}
@@ -199,7 +199,7 @@ func TestOnCheckedClearsPreviousError(t *testing.T) {
 		gen:    m.checkGen["npm"],
 		result: checkResult{Backend: fakeBackend{"npm"}},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if _, has := m.errs["npm"]; has {
 		t.Errorf("successful re-check should clear m.errs[npm], got %q", m.errs["npm"])
 	}
@@ -236,13 +236,13 @@ func TestAutoYesIsOneShotAfterInitialChecks(t *testing.T) {
 	})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}, fakeBackend{"npm"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	// Startup check finishes with 0 updates for brew.
 	tm, _ = m.onChecked(checkedMsg{gen: m.checkGen["brew"], result: checkResult{Backend: fakeBackend{"brew"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 	tm, _ = m.onCheckDone()
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.state != stateSelecting {
 		t.Fatalf("state after empty -y check = %v, want stateSelecting", m.state)
 	}
@@ -257,9 +257,9 @@ func TestAutoYesIsOneShotAfterInitialChecks(t *testing.T) {
 			Updates: []core.Update{{Name: "typescript", Source: "npm"}},
 		},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 	tm, cmd := m.onCheckDone()
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.state != stateManageBackends || cmd != nil {
 		t.Fatalf("later un-ignore check should not auto-apply: state=%v cmd=%v", m.state, cmd != nil)
 	}
@@ -274,7 +274,7 @@ func TestAllBackendsIgnoredShowsManageHint(t *testing.T) {
 	})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{fakeBackend{"brew"}}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	body := stripANSI(m.viewSelecting())
 	if !strings.Contains(body, "ignored") || !strings.Contains(body, "manage backends") {

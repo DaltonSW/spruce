@@ -5,7 +5,9 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"bloomfx.dev/bloom"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/fang"
 	"github.com/spf13/cobra"
@@ -56,7 +58,8 @@ func newRootCmd() *cobra.Command {
 				}
 				opts.Config = cfg
 			}
-			p := tea.NewProgram(tui.New(ctx, cancel, opts))
+			p := tea.NewProgram(tui.New(ctx, cancel, opts),
+				tea.WithFilter(bloom.ThrottleMouse(15*time.Millisecond)))
 			_, err := p.Run()
 			return err
 		},

@@ -25,6 +25,40 @@ func (p progressiveFakeBackend) CheckProgressive(_ context.Context, emit func([]
 	return p.final, nil
 }
 
+func extractCheckedMsg(msg tea.Msg) (checkedMsg, bool) {
+	if c, ok := msg.(checkedMsg); ok {
+		return c, true
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, cmd := range batch {
+			if cmd == nil {
+				continue
+			}
+			if c, ok := extractCheckedMsg(cmd()); ok {
+				return c, true
+			}
+		}
+	}
+	return checkedMsg{}, false
+}
+
+func containsCheckDone(msg tea.Msg) bool {
+	if _, ok := msg.(checkDoneMsg); ok {
+		return true
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, cmd := range batch {
+			if cmd == nil {
+				continue
+			}
+			if containsCheckDone(cmd()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A ProgressiveChecker streams rows into the panel immediately while keeping
 // m.checking active until the final enriched snapshot lands, and preserves any
 // checkbox toggles the user makes in between.
@@ -46,19 +80,19 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 	m := New(context.Background(), func() {}, Options{})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{b}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	streamMsg := startCheckCmd(context.Background(), []core.Backend{b}, m.checkGen)().(checkStreamMsg)
 	tm, next := m.Update(streamMsg)
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	// First message: partial snapshot with names + new versions.
-	msg1 := next().(checkedMsg)
-	if !msg1.partial {
+	msg1, ok := extractCheckedMsg(next())
+	if !ok || !msg1.partial {
 		t.Fatal("expected first checkedMsg to be partial")
 	}
 	tm, next = m.Update(msg1)
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if !m.checking["system"] {
 		t.Error("partial check should keep system marked checking")
@@ -72,12 +106,12 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 	m.selected["system/bash"] = false
 
 	// Second message: final enriched snapshot with installed versions and sizes.
-	msg2 := next().(checkedMsg)
-	if msg2.partial {
+	msg2, ok := extractCheckedMsg(next())
+	if !ok || msg2.partial {
 		t.Fatal("expected final checkedMsg to have partial=false")
 	}
 	tm, next = m.Update(msg2)
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if m.checking["system"] {
 		t.Error("final check should clear checking[system]")
@@ -93,7 +127,7 @@ func TestProgressiveCheckStreamsAndPreservesSelection(t *testing.T) {
 		t.Errorf("final check should display enriched version and size:\n%s", body)
 	}
 
-	if _, ok := next().(checkDoneMsg); !ok {
+	if !containsCheckDone(next()) {
 		t.Fatal("expected checkDoneMsg after final result")
 	}
 }
@@ -156,18 +190,19 @@ func TestReviewBlockedWhileProgressiveCheckRuns(t *testing.T) {
 	m := New(context.Background(), func() {}, Options{})
 	m.width, m.height = 100, 30
 	tm, _ := m.onAvailable(availableMsg{backends: []core.Backend{b}})
-	m = tm.(Model)
+	m = tm.(*Model)
 	streamMsg := startCheckCmd(context.Background(), []core.Backend{b}, m.checkGen)().(checkStreamMsg)
 	tm, next := m.Update(streamMsg)
-	m = tm.(Model)
-	tm, next = m.Update(next().(checkedMsg)) // partial
-	m = tm.(Model)
+	m = tm.(*Model)
+	msg1, _ := extractCheckedMsg(next())
+	tm, next = m.Update(msg1) // partial
+	m = tm.(*Model)
 
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	install := tea.KeyPressMsg{Code: 'i', Text: "i"}
 	for _, k := range []tea.KeyPressMsg{enter, install} {
 		tm, _ = m.keySelecting(k)
-		got := tm.(Model)
+		got := tm.(*Model)
 		if got.state != stateSelecting {
 			t.Fatalf("%q during partial check moved to state %v, want selecting", k.String(), got.state)
 		}
@@ -179,10 +214,11 @@ func TestReviewBlockedWhileProgressiveCheckRuns(t *testing.T) {
 		}
 	}
 
-	tm, _ = m.Update(next().(checkedMsg)) // final
-	m = tm.(Model)
+	msg2, _ := extractCheckedMsg(next())
+	tm, _ = m.Update(msg2) // final
+	m = tm.(*Model)
 	tm, _ = m.keySelecting(enter)
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.state != stateReviewing {
 		t.Fatalf("review after final check: state = %v, want reviewing", m.state)
 	}

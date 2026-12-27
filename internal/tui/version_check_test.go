@@ -71,12 +71,11 @@ func TestViewFitsTerminalWithVersionNotice(t *testing.T) {
 	m.updateVer = &versionResult{Available: true, Latest: "v9.9.9"}
 
 	view := m.View()
-	out := strings.TrimRight(view.Content, "\n")
-	raw := strings.TrimRight(m.viewSelecting(), "\n")
-	if out != raw {
-		t.Errorf("View() should match viewSelecting() exactly, got:\n%s\nwant:\n%s", out, raw)
-	}
+	out := stripANSI(view.Content)
 	if !strings.Contains(out, "v9.9.9") {
 		t.Errorf("View() should contain the update notice text")
+	}
+	if lines := strings.Split(strings.TrimRight(view.Content, "\n"), "\n"); len(lines) > m.height {
+		t.Errorf("View() is %d lines, exceeds height %d", len(lines), m.height)
 	}
 }

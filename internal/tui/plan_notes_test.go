@@ -51,7 +51,7 @@ func TestPlansResolvedDerivesApplying(t *testing.T) {
 	tm, _ := m.onPlansResolved(plansResolvedMsg{plans: map[string]core.Plan{
 		"brew": {Backend: "brew", Selected: []core.Update{u}},
 	}})
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if m.planning {
 		t.Error("planning should be cleared after plans resolve")
@@ -72,12 +72,12 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 	// Start planning A in review.
 	m.state = stateReviewing
 	tm, _ := m.startPlanning(map[string][]core.Update{"brew": {pkgA}})
-	m = tm.(Model)
+	m = tm.(*Model)
 	seqA := m.planSeq
 
 	// Back out of review; planning must stop and cancel.
 	tm, _ = m.keyReviewing(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.planning {
 		t.Fatal("leaving review should clear planning")
 	}
@@ -85,7 +85,7 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 	// Start planning B, then commit immediately (parks in stateApplying).
 	m.state = stateReviewing
 	tm, _ = m.startPlanning(map[string][]core.Update{"brew": {pkgB}})
-	m = tm.(Model)
+	m = tm.(*Model)
 	seqB := m.planSeq
 	m.state = stateApplying
 	m.applying = map[string][]core.Update{"brew": {pkgB}}
@@ -95,7 +95,7 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 		seq:   seqA,
 		plans: map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{pkgA}}},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if cmd != nil {
 		t.Fatal("stale plansResolvedMsg must not launch Apply")
 	}
@@ -111,7 +111,7 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 		seq:   seqB,
 		plans: map[string]core.Plan{"brew": {Backend: "brew", Selected: []core.Update{pkgB}}},
 	})
-	m = tm.(Model)
+	m = tm.(*Model)
 	if m.planning || cmd == nil {
 		t.Errorf("current plansResolvedMsg should finish planning and launch apply: planning=%v cmd=%v", m.planning, cmd != nil)
 	}

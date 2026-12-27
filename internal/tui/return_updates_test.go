@@ -11,7 +11,6 @@ import (
 func TestReturnToUpdatesPrunesAppliedKeepsFailed(t *testing.T) {
 	m := gridModel(map[string]int{"brew": 2, "flatpak": 1})
 
-	// Identify the seeded rows so we can target them by ID.
 	var brewApplied, brewKept, flatpak core.Update
 	for _, r := range m.rows {
 		switch {
@@ -24,8 +23,6 @@ func TestReturnToUpdatesPrunesAppliedKeepsFailed(t *testing.T) {
 		}
 	}
 
-	// brew finished cleanly (its one applied package should drop); flatpak failed
-	// (its package must survive so it can be retried).
 	m.applying = map[string][]core.Update{
 		"brew":    {brewApplied},
 		"flatpak": {flatpak},
@@ -37,7 +34,7 @@ func TestReturnToUpdatesPrunesAppliedKeepsFailed(t *testing.T) {
 	m.state = stateDone
 
 	tm, cmd := m.returnToUpdates()
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if cmd != nil {
 		t.Error("returnToUpdates should not issue a command (no re-check)")
@@ -58,7 +55,6 @@ func TestReturnToUpdatesPrunesAppliedKeepsFailed(t *testing.T) {
 		t.Errorf("failed flatpak package %q should be kept for retry", flatpak.Name)
 	}
 
-	// Per-run state is reset.
 	if m.applying != nil || len(m.progress) != 0 || m.installTarget != nil {
 		t.Errorf("per-apply-run state not reset: applying=%v progress=%v target=%v",
 			m.applying, m.progress, m.installTarget)
@@ -87,7 +83,7 @@ func TestReturnToUpdatesDryRunKeepsRows(t *testing.T) {
 
 	wantRows := len(m.rows)
 	tm, _ := m.returnToUpdates()
-	m = tm.(Model)
+	m = tm.(*Model)
 
 	if len(m.rows) != wantRows {
 		t.Fatalf("dry-run returnToUpdates pruned rows: got %d, want %d", len(m.rows), wantRows)
