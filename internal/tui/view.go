@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"bloomfx.dev/bloom"
-	"bloomfx.dev/bloom/fx"
 	"bloomfx.dev/bloom/on"
 	"bloomfx.dev/petals/media/fig"
 	"charm.land/bubbles/v2/key"
@@ -139,7 +139,8 @@ func (m *Model) headerHeight(width int) int {
 }
 
 // headerNode returns the bordered header box containing the FIGlet wordmark
-// and optional version/update notice, centered inside the column.
+// and optional version/update notice, centered inside the column. A comet
+// circles its border while checks or an apply are running.
 func (m *Model) headerNode() bloom.Child {
 	children := []bloom.Child{
 		bloom.Auto(bannerNode()),
@@ -154,16 +155,29 @@ func (m *Model) headerNode() bloom.Child {
 			bloom.Text(gradientText(m.version)).NoWrap(),
 		))
 	}
-	return bloom.Box(headerBoxStyle, bloom.Column(children...).Align(bloom.Center))
+	content := bloom.Column(children...).Align(bloom.Center)
+	if !m.borderAnimating() {
+		return bloom.Box(headerBoxStyle, content)
+	}
+	// Dim the border under the comet so its head and tail stand out.
+	return bloom.Box(statusBoxStyle(dimBorder), content).
+		BorderFx(cometPhase(time.Now()), softComet{lipgloss.Color(gradientMiddle)})
 }
 
 // View renders the Bloom layout tree into a Bubble Tea v2 view with mouse,
 // focus, tooltips, and background color configured.
 func (m *Model) View() tea.View {
+	if m.skipDraw && m.state == stateApplying {
+		return m.lastView
+	}
+	drawn := time.Now()
 	v := m.ui.ViewSize(m.width, m.height, m.layout())
 	v.AltScreen = true
 	v.ReportFocus = true
 	v.BackgroundColor = lipgloss.Color(background)
+	m.lastView, m.lastDraw = v, drawn
+	// Rest at least as long as the draw took, so slow machines keep up too.
+	m.nextDraw = drawn.Add(max(applyFrameGap, 2*time.Since(drawn)))
 	return v
 }
 
@@ -464,8 +478,7 @@ func (m *Model) syncAllPanels() {
 }
 
 // selectingPanelNode draws one backend's panel as a Bloom Box with border-edge
-// title, counter/spinner, virtualized bloom.List, draggable scrollbar, and
-// animated comet border while checking.
+// title, counter/spinner, virtualized bloom.List, and draggable scrollbar.
 func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focused bool, sharedCols *[4]int) bloom.Child {
 	sel := 0
 	for _, r := range rs {
@@ -567,12 +580,7 @@ func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focuse
 		)
 	}
 
-	if checking {
-		box = box.BorderFx(m.borderLoop.Float(), fx.Comet{
-			Color:  lipgloss.Color(gradientMiddle),
-			Length: 12,
-		})
-	} else if !focused {
+	if !checking && !focused {
 		box = box.HoverStyle(panelHoverBoxStyle(color))
 	}
 
