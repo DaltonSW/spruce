@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"bloomfx.dev/bloom"
-	"bloomfx.dev/bloom/fig"
 	"bloomfx.dev/bloom/fx"
 	"bloomfx.dev/bloom/on"
+	"bloomfx.dev/petals/media/fig"
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -95,13 +95,10 @@ func helpGroups(width int, groups []helpGroup) string {
 	return b.String()
 }
 
-// bannerNode builds the responsive FIGlet "spruce" wordmark with Bloom's
-// multi-stop gradient paint and automatic font step-down.
+// bannerNode returns the cached responsive FIGlet "spruce" wordmark with
+// Bloom's multi-stop gradient paint and automatic font step-down.
 func bannerNode() fig.TextNode {
-	return fig.Text("spruce").
-		Font(bannerFonts()...).
-		Paint(bannerPaint).
-		Fallback(bloom.Text("spruce").Style(titleStyle))
+	return cachedBanner
 }
 
 // versionNotice returns the version / update-available lines shown below the
@@ -163,7 +160,7 @@ func (m *Model) headerNode() bloom.Child {
 // View renders the Bloom layout tree into a Bubble Tea v2 view with mouse,
 // focus, tooltips, and background color configured.
 func (m *Model) View() tea.View {
-	v := m.ui.View(m.width, m.height, m.layout())
+	v := m.ui.ViewSize(m.width, m.height, m.layout())
 	v.AltScreen = true
 	v.ReportFocus = true
 	v.BackgroundColor = lipgloss.Color(background)
@@ -195,18 +192,19 @@ func (m *Model) layout() bloom.Child {
 	case stateManageBackends:
 		layers = append(layers, m.manageBackendsModalLayer())
 	}
-	if len(m.toasts) > 0 {
-		layers = append(layers, m.toastsLayer())
-	}
 
-	return bloom.Overlay(bloom.MinSize(40, 10, base), layers...)
+	page := bloom.Overlay(bloom.MinSize(40, 10, base), layers...)
+	if m.toasts != nil {
+		return m.toasts.Attach(page)
+	}
+	return page
 }
 
 func (m *Model) discoveringScreenNode() bloom.Child {
 	return bloom.Column(
 		bloom.Auto(m.headerNode()),
 		bloom.Fixed(1, nil),
-		bloom.Auto(bloom.Text(fmt.Sprintf("%s Looking for available package managers…", m.spin())).Style(dimStyle)),
+		bloom.Auto(m.discoverSpin),
 	)
 }
 
@@ -270,7 +268,11 @@ func (m *Model) selectingStatusNode() bloom.Child {
 		parts = append(parts, bloom.Auto(bloom.Text(sep+formatBytes(b)+" to download").Style(dimStyle)))
 	}
 	if n := len(m.checking); n > 0 {
-		parts = append(parts, bloom.Auto(bloom.Text(fmt.Sprintf("%s%s checking %d…", sep, m.spin(), n)).Style(dimStyle)))
+		m.checkingSpin.Label(fmt.Sprintf("checking %d…", n))
+		parts = append(parts,
+			bloom.Auto(bloom.Text(sep).Style(dimStyle)),
+			bloom.Auto(m.checkingSpin),
+		)
 	}
 	if m.checkWait != "" {
 		parts = append(parts, bloom.Auto(bloom.Text(sep+"wait for "+m.checkWait+" to finish checking").Style(pinStyle)))
@@ -281,7 +283,7 @@ func (m *Model) selectingStatusNode() bloom.Child {
 				Tooltip("Click or press d to toggle dry-run").
 				On(on.Click(func() tea.Cmd {
 					m.dryRun = !m.dryRun
-					return m.notify("Dry-run disabled")
+					return m.notifyInfo("Dry-run disabled")
 				})),
 		))
 	}
@@ -475,13 +477,19 @@ func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focuse
 	checking := m.checking[src]
 	errText, errored := m.errs[src]
 
-	right := fmt.Sprintf(" %d/%d ", sel, len(rs))
-	if checking {
-		if len(rs) > 0 {
-			right = fmt.Sprintf(" %d/%d %s ", sel, len(rs), m.spin())
-		} else {
-			right = " " + m.spin() + " "
-		}
+	var rightEdge bloom.Child
+	switch {
+	case checking && len(rs) > 0:
+		rightEdge = bloom.Row(
+			bloom.Auto(bloom.Text(fmt.Sprintf(" %d/%d ", sel, len(rs))).Style(dimStyle).NoWrap()),
+			bloom.Auto(m.badgeSpin),
+			bloom.Fixed(1, nil),
+		)
+	case checking:
+		// Empty checking panels already show a centered spinner inside the box.
+		rightEdge = nil
+	default:
+		rightEdge = bloom.Text(fmt.Sprintf(" %d/%d ", sel, len(rs))).Style(dimStyle)
 	}
 
 	listID := panelListID(src)
@@ -490,7 +498,7 @@ func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focuse
 
 	switch {
 	case checking && len(rs) == 0:
-		body = bloom.Centered(bloom.Text(m.spin() + " checking for updates…").Style(dimStyle))
+		body = bloom.Centered(m.panelCheckSpinner(src))
 	case errored:
 		body = bloom.Centered(bloom.Text("✗ " + errText).Style(errStyle).Truncate().Tooltip(errText))
 	case len(rs) == 0:
@@ -536,11 +544,13 @@ func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focuse
 		ID(panelID(src)).
 		Focusable().
 		Edge(bloom.Top, bloom.Start, panelTitleEdge(index, src, m.sourceIcon(src), color)).
-		Edge(bloom.Top, bloom.End, bloom.Text(right).Style(dimStyle)).
 		On(on.Click(func() tea.Cmd {
 			m.focusSource(src)
 			return nil
 		}))
+	if rightEdge != nil {
+		box = box.Edge(bloom.Top, bloom.End, rightEdge)
+	}
 
 	if hasList {
 		box = box.Edge(bloom.Right, bloom.Stretch,
@@ -618,7 +628,7 @@ func (m *Model) selectingRowNode(src string, r row, i int, isCursor bool, nameW,
 			m.focusSource(src)
 			m.setCursor(src, i)
 			if m.blockOnChecking(map[string][]core.Update{src: nil}) {
-				return m.notify("Wait for " + m.checkWait + " to finish checking")
+				return m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
 			}
 			_, cmd := m.openInstallOne(r)
 			return cmd

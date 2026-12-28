@@ -3,10 +3,12 @@ module go.dalton.dog/spruce
 go 1.27.3
 
 require (
-	bloomfx.dev/bloom v0.0.0-alpha.18
+	bloomfx.dev/bloom v0.0.0-alpha.18.0.20261228173154-c2568d53ce95
+	bloomfx.dev/petals v0.0.0-20261228173154-c2568d53ce95
 	charm.land/bubbles/v2 v2.1.0
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
+	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/fang v1.0.0
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/creack/pty v1.1.24
@@ -14,11 +16,10 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/lucasb-eyer/go-colorful v1.4.1
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/mod v0.27.0
+	golang.org/x/mod v0.42.0
 )
 
 require (
-	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4 // indirect
 	github.com/charmbracelet/x/exp/charmtone v0.0.0-20250603201427-c31516f43444 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
@@ -38,5 +39,5 @@ require (
 	github.com/xo/terminfo v1.3.1 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.29.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )

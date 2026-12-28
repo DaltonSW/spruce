@@ -1,9 +1,15 @@
 package tui
 
 import (
+	"image/color"
+	"sync"
+	"time"
+
 	"bloomfx.dev/bloom"
-	"bloomfx.dev/bloom/fig"
-	"bloomfx.dev/bloom/fig/fonts"
+	"bloomfx.dev/bloom/style"
+	"bloomfx.dev/petals/feedback"
+	"bloomfx.dev/petals/media/fig"
+	"bloomfx.dev/petals/media/fig/fonts"
 	"charm.land/lipgloss/v2"
 	colorful "github.com/lucasb-eyer/go-colorful"
 )
@@ -29,9 +35,16 @@ const (
 	gradientSecondary = "#b387fa"
 
 	background = "#121113"
+	foreground = "#e6e1eb"
 )
 
 var (
+	spruceGradientStops = []color.Color{
+		lipgloss.Color(gradientPrimary),
+		lipgloss.Color(gradientMiddle),
+		lipgloss.Color(gradientSecondary),
+	}
+
 	titleStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
 	groupStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
 	dimStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
@@ -56,12 +69,6 @@ var (
 			BorderForeground(lipgloss.Color(colAccent)).
 			Background(lipgloss.Color(background)).
 			Padding(1, 3)
-
-	toastBoxStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(colPin)).
-			Background(lipgloss.Color(background)).
-			Padding(0, 1)
 
 	buttonStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colDim)).
@@ -122,14 +129,128 @@ var (
 		lipgloss.Color(gradientSecondary),
 	)
 
+	// Cached banner node so layout passes don't rebuild the FIGlet font chain
+	// every frame.
+	cachedBanner = fig.Text("spruce").
+			Font(fonts.Pagga(), fonts.Future(), fonts.Mini()).
+			Paint(bannerPaint).
+			Fallback(bloom.Text("spruce").Style(titleStyle))
+
 	// Pre-rendered constant glyphs reused across every row.
 	renderedCursor = cursorStyle.Render("▶ ")
 	renderedCheck  = okStyle.Render("[x]")
 	renderedArrow  = dimStyle.Render(" → ")
 	renderedPin    = pinStyle.Render("(pin)")
-	renderedLBrack = dimStyle.Render("[")
-	renderedRBrack = dimStyle.Render("]")
+
+	dimColorCache sync.Map // map[string]string
+
+	// Memoized petal styles: rebuilt only when the Root's *style.Theme changes
+	// (e.g. on tea.ColorProfileMsg), avoiding per-frame style allocations.
+	memoDotsSpinner = style.Memo(func(t *style.Theme) feedback.SpinnerStyles {
+		st := feedback.SpinnerStylesFor(t.Scope, feedback.Dots, style.Primary)
+		st.Label = t.Scope.Muted()
+		st.Dull = t.Scope.Muted()
+		return st
+	})
+	memoBrailleSpinner = style.Memo(func(t *style.Theme) feedback.SpinnerStyles {
+		st := feedback.SpinnerStylesFor(t.Scope, feedback.Braille, style.Primary)
+		st.Label = t.Scope.Muted()
+		st.Dull = t.Scope.Muted()
+		return st
+	})
+	memoWarningSpinner = style.Memo(func(t *style.Theme) feedback.SpinnerStyles {
+		st := feedback.SpinnerStylesFor(t.Scope, feedback.Dots, style.Warning)
+		st.Label = t.Scope.ToneText(style.Warning)
+		st.Dull = t.Scope.ToneText(style.Warning)
+		return st
+	})
+	memoOverallBar = style.Memo(func(t *style.Theme) feedback.ProgressStyles {
+		st := feedback.ProgressStylesFor(t.Scope, feedback.BlockBar, style.Primary, style.Secondary)
+		if t.Depth() <= style.Depth256 {
+			st.Color = feedback.GradientAcross(spruceGradientStops...)
+		}
+		st.Glint = 2400 * time.Millisecond
+		st.Percent = t.Scope.Muted()
+		st.Detail = t.Scope.Muted()
+		return st
+	})
+	memoRowBars = style.Memo(func(t *style.Theme) [5]feedback.ProgressStyles {
+		sc := t.Scope
+		active := feedback.ProgressStylesFor(sc, feedback.LineBar, style.Primary, style.Secondary)
+		if t.Depth() <= style.Depth256 {
+			active.Color = feedback.Gradient(spruceGradientStops...)
+		}
+		active.Glint = 2400 * time.Millisecond
+
+		muted := feedback.ProgressStylesFor(sc, feedback.LineBar, style.Neutral)
+		muted.Fill = sc.Subtle()
+
+		return [5]feedback.ProgressStyles{
+			statPending: muted,
+			statActive:  active,
+			statDone:    feedback.ProgressStylesFor(sc, feedback.LineBar, style.Success),
+			statFailed:  feedback.ProgressStylesFor(sc, feedback.LineBar, style.Danger),
+			statFetched: muted,
+		}
+	})
 )
+
+// spruceTheme returns the default true-color Bloom style.Theme for spruce.
+func spruceTheme() *style.Theme { return spruceThemeFor(style.DepthTrue) }
+
+// spruceThemeFor builds spruce's Bloom style.Theme fitted to color depth d.
+func spruceThemeFor(d style.Depth) *style.Theme {
+	var ansi [16]color.Color
+	ansi[style.Black] = lipgloss.Color("#1c1a20")
+	ansi[style.Red] = lipgloss.Color("#e05d6f")
+	ansi[style.Green] = lipgloss.Color("#63cf7a")
+	ansi[style.Yellow] = lipgloss.Color("#e5b567")
+	ansi[style.Blue] = lipgloss.Color(gradientSecondary)
+	ansi[style.Magenta] = lipgloss.Color(gradientMiddle)
+	ansi[style.Cyan] = lipgloss.Color("#6cc7e6")
+	ansi[style.White] = lipgloss.Color("#d0cad8")
+	ansi[style.BrightBlack] = lipgloss.Color("#6e6a78")
+	ansi[style.BrightRed] = lipgloss.Color("#ff6b7d")
+	ansi[style.BrightGreen] = lipgloss.Color("#7ee787")
+	ansi[style.BrightYellow] = lipgloss.Color("#f5c26b")
+	ansi[style.BrightBlue] = lipgloss.Color(gradientSecondary)
+	ansi[style.BrightMagenta] = lipgloss.Color(gradientMiddle)
+	ansi[style.BrightCyan] = lipgloss.Color("#7ad7f0")
+	ansi[style.BrightWhite] = lipgloss.Color(foreground)
+
+	return style.New(style.Derive(style.Colors{
+		Bg:        lipgloss.Color(background),
+		Fg:        lipgloss.Color(foreground),
+		ANSI:      ansi,
+		Primary:   style.Magenta,
+		Secondary: style.Blue,
+		Paint:     true,
+	}, d))
+}
+
+func spruceDotsSpinnerStyles(sc style.Scope) feedback.SpinnerStyles {
+	return memoDotsSpinner(sc.Theme())
+}
+
+func spruceBrailleSpinnerStyles(sc style.Scope) feedback.SpinnerStyles {
+	return memoBrailleSpinner(sc.Theme())
+}
+
+func spruceWarningSpinnerStyles(sc style.Scope) feedback.SpinnerStyles {
+	return memoWarningSpinner(sc.Theme())
+}
+
+func spruceOverallBarStyles(sc style.Scope) feedback.ProgressStyles {
+	return memoOverallBar(sc.Theme())
+}
+
+func spruceRowBarStyles(sc style.Scope, status pkgStat) feedback.ProgressStyles {
+	bars := memoRowBars(sc.Theme())
+	if int(status) < len(bars) {
+		return bars[status]
+	}
+	return bars[statPending]
+}
 
 // bannerFonts returns the FIGlet font fallback chain for the spruce wordmark.
 // Bloom picks the first font that fits the available column width.
@@ -191,10 +312,16 @@ func statusBoxStyle(color string) lipgloss.Style {
 // dimColor mutes a hex color mostly via saturation, only lightly darkening, so
 // the hue stays identifiable. An unparseable color is returned unchanged.
 func dimColor(hex string) string {
+	if v, ok := dimColorCache.Load(hex); ok {
+		return v.(string)
+	}
 	c, err := colorful.Hex(hex)
 	if err != nil {
+		dimColorCache.Store(hex, hex)
 		return hex
 	}
 	h, s, l := c.Hsl()
-	return colorful.Hsl(h, s*0.5, l*0.85).Clamped().Hex()
+	out := colorful.Hsl(h, s*0.5, l*0.85).Clamped().Hex()
+	dimColorCache.Store(hex, out)
+	return out
 }

@@ -60,27 +60,14 @@ func (m *Model) modalButton(id bloom.ID, label string, primary bool, action func
 	)
 }
 
-// toastsLayer renders stacked auto-hiding toast notifications in the
-// top-right corner so they never obscure the status bar or help footer.
-func (m *Model) toastsLayer() bloom.LayerNode {
-	stack := make([]bloom.Child, len(m.toasts))
-	for i, t := range m.toasts {
-		box := bloom.Box(toastBoxStyle, bloom.Text(t.text).Style(pinStyle))
-		stack[i] = bloom.Present(t.presence, box, fx.Slide{From: bloom.Right}, fx.Fade{})
-	}
-	return bloom.Layer(bloom.Column(stack...).Align(bloom.End)).
-		Anchor(bloom.End, bloom.Start).
-		Margin(1).
-		Transparent()
-}
-
 // planNoteNodes returns the Plan section nodes for review/install modals:
-// either a busy spinner while resolving or wrapped yellow warning notes.
+// either a calm feedback.Spinner while resolving or wrapped yellow warning
+// notes.
 func (m *Model) planNoteNodes() []bloom.Child {
 	if m.planning {
 		return []bloom.Child{
 			bloom.Fixed(1, nil),
-			bloom.Auto(bloom.Text(m.spin() + " resolving dependencies…").Style(dimStyle)),
+			bloom.Auto(m.planSpin),
 		}
 	}
 	var notes []string
