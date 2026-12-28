@@ -3,8 +3,8 @@ module go.dalton.dog/spruce
 go 1.27.3
 
 require (
-	bloomfx.dev/bloom v0.0.0-alpha.18.0.20261228173154-c2568d53ce95
-	bloomfx.dev/petals v0.0.0-20261228173154-c2568d53ce95
+	bloomfx.dev/bloom v0.0.0-alpha.19
+	bloomfx.dev/petals v0.0.0-alpha.19
 	charm.land/bubbles/v2 v2.1.0
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1

@@ -1,7 +1,7 @@
-bloomfx.dev/bloom v0.0.0-alpha.18.0.20261228173154-c2568d53ce95 h1:L/5D3twpYl+qL4dlI38zYaw53BeEPKRx02aCC8Pqdyk=
-bloomfx.dev/bloom v0.0.0-alpha.18.0.20261228173154-c2568d53ce95/go.mod h1:sOJ6nJx4NWyrrI0sZxnz3pb82NnXtXTrpcbq9oXOcBc=
-bloomfx.dev/petals v0.0.0-20261228173154-c2568d53ce95 h1:A6SF/jROr4KIDb02NoDLWZ2iA66shyUsZyeKX2D8VtY=
-bloomfx.dev/petals v0.0.0-20261228173154-c2568d53ce95/go.mod h1:HnPuEpubGqgRRQTLJ22ouQmrWo64Fi0tq5lWrMzacB0=
+bloomfx.dev/bloom v0.0.0-alpha.19 h1:U8E4tu2W73CbQxgIfyVPHkfb6hOtskWysmZ2dJ3CJbM=
+bloomfx.dev/bloom v0.0.0-alpha.19/go.mod h1:sOJ6nJx4NWyrrI0sZxnz3pb82NnXtXTrpcbq9oXOcBc=
+bloomfx.dev/petals v0.0.0-alpha.19 h1:gaFQ/XYKRL0CgiW6rlRg5txYD298TBs8EMosAQlKZa0=
+bloomfx.dev/petals v0.0.0-alpha.19/go.mod h1:ujt1bzhypVkAkhU2sqYN00WmA5QXMwKrOseTHZ3tHtE=
 charm.land/bubbles/v2 v2.1.0 h1:YSnNh5cPYlYjPxRrzs5VEn3vwhtEn3jVGRBT3M7/I0g=
 charm.land/bubbles/v2 v2.1.0/go.mod h1:l97h4hym2hvWBVfmJDtrEHHCtkIKeTEb3TTJ4ZOB3wY=
 charm.land/bubbletea/v2 v2.2.0 h1:qeO/8WGuwjkiptxsa381BxIDvAiRs+/AIwK65KQhfIA=
