@@ -270,7 +270,16 @@ func (st *srcState) updateFeedback(msg tea.Msg) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	}
-	for _, rb := range st.rowBars {
+	// Any row bar may still be springing, but only active ones glint on beats.
+	all := false
+	switch msg.(type) {
+	case anim.FrameMsg, tea.FocusMsg, tea.BlurMsg:
+		all = true
+	}
+	for name, rb := range st.rowBars {
+		if !all && st.rowStatus[name] != statActive {
+			continue
+		}
 		if cmd, ok := rb.Update(msg); ok {
 			cmds = append(cmds, cmd)
 		}
@@ -491,7 +500,44 @@ type Model struct {
 	cancelSpin      *feedback.Spinner
 	rowSpin         *feedback.Spinner
 
-	borderLoop anim.Sequence // continuous phase driving Box.BorderFx
+	borderLoop anim.Sequence // keeps frames coming for the header card's comet
+
+	// Frame limiter for Applying; see limitFrame.
+	lastView    tea.View
+	lastDraw    time.Time
+	nextDraw    time.Time // earliest next background redraw
+	skipDraw    bool
+	drawPending bool
+}
+
+// applyFrameGap is the least time between background redraws while Applying.
+const applyFrameGap = time.Second / 20
+
+// drawMsg draws the state left over from redraws that limitFrame skipped.
+type drawMsg struct{}
+
+// limitFrame decides whether the View after msg can reuse the last frame.
+// Bubble Tea calls View per message, and progress events and animation ticks
+// arrive far faster than frames can be drawn. Input always redraws at once.
+func (m *Model) limitFrame(msg tea.Msg) tea.Cmd {
+	m.skipDraw = false
+	switch msg.(type) {
+	case drawMsg:
+		m.drawPending = false
+	case tea.KeyMsg, tea.MouseClickMsg, tea.MouseReleaseMsg, tea.MouseWheelMsg,
+		tea.WindowSizeMsg, tea.ColorProfileMsg:
+		return nil
+	}
+	wait := time.Until(m.nextDraw)
+	if m.state != stateApplying || wait <= 0 {
+		return nil
+	}
+	m.skipDraw = true
+	if m.drawPending {
+		return nil
+	}
+	m.drawPending = true
+	return tea.Tick(wait, func(time.Time) tea.Msg { return drawMsg{} })
 }
 
 // Options carries the CLI flags that shape a run.
@@ -535,7 +581,7 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		version:          opts.Version,
 		cfg:              opts.Config,
 		metronome:        met,
-		borderLoop:       anim.NewLoop(1800*time.Millisecond, anim.FPS(24)),
+		borderLoop:       anim.NewLoop(cometLap, anim.FPS(30)),
 	}
 	m.discoverSpin = feedback.NewSpinner("Looking for available package managers…").
 		StylesFunc(spruceDotsSpinnerStyles).
@@ -606,8 +652,7 @@ func (m *Model) Init() tea.Cmd {
 	)
 }
 
-// borderAnimating reports whether any visible panel box currently displays an
-// animated comet border (checking panels or running apply panels).
+// borderAnimating reports whether the header card's comet border is running.
 func (m *Model) borderAnimating() bool {
 	return len(m.checking) > 0 || m.state == stateApplying
 }
@@ -670,7 +715,7 @@ func (m *Model) updateFeedback(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmds []tea.Cmd
+	cmds := []tea.Cmd{m.limitFrame(msg)}
 	isKey := false
 
 	switch msg := msg.(type) {
@@ -874,7 +919,7 @@ func (m *Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.state == stateApplying && m.applyCh == nil {
 		seedCmd := m.seedApplyProgress()
-		return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), seedCmd, m.startApplySpinners(), m.ensureBorderLoop())
+		return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), seedCmd, m.startApplySpinners())
 	}
 	return m, nil
 }
@@ -915,10 +960,10 @@ func (m *Model) startApply() (tea.Model, tea.Cmd) {
 	}
 	m.stampBrewConsent()
 	if m.planning {
-		return m, tea.Batch(m.startApplySpinners(), m.ensureBorderLoop())
+		return m, m.startApplySpinners()
 	}
 	seedCmd := m.seedApplyProgress()
-	return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), seedCmd, m.startApplySpinners(), m.ensureBorderLoop())
+	return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), seedCmd, m.startApplySpinners())
 }
 
 // startApplySpinners starts the shared Applying status and active-row spinners.
@@ -1753,7 +1798,6 @@ func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
 			cmds = append(cmds,
 				resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName),
 				m.startApplySpinners(),
-				m.ensureBorderLoop(),
 			)
 		}
 	}

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"bloomfx.dev/bloom"
-	"bloomfx.dev/bloom/fx"
 	"bloomfx.dev/bloom/on"
 	"bloomfx.dev/petals/feedback"
 	"charm.land/bubbles/v2/key"
@@ -225,7 +224,7 @@ func activeRow(pkgs []core.Update, st *srcState) int {
 
 // applyPanelNode builds one backend's live apply box as a Bloom Box with
 // border-edge title/counter/timer, virtualized package List, wrapped error or
-// bottom progress bar, and animated comet border while running.
+// bottom progress bar, and accent border while running.
 func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 	st := m.progress[src]
 	pkgs := m.applying[src]
@@ -322,7 +321,6 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 	}
 
 	var boxStyle lipgloss.Style
-	running := false
 	switch {
 	case st != nil && st.failed:
 		boxStyle = statusBoxStyle(colErr)
@@ -331,8 +329,7 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 	case m.state == stateDone:
 		boxStyle = statusBoxStyle(colHelp)
 	default:
-		boxStyle = statusBoxStyle(dimBorder)
-		running = true
+		boxStyle = statusBoxStyle(gradientMiddle)
 	}
 
 	sb := bloom.ScrollbarOf(listID).Style(scrollbarStyle).HoverStyle(scrollbarHoverStyle)
@@ -343,18 +340,10 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 		})
 	}
 
-	box := bloom.Box(boxStyle, body).
+	return bloom.Box(boxStyle, body).
 		Edge(bloom.Top, bloom.Start, panelTitleEdge(index, src, m.sourceIcon(src), m.sourceColor(src))).
 		Edge(bloom.Top, bloom.End, bloom.Text(right).Style(dimStyle)).
 		Edge(bloom.Right, bloom.Stretch, sb)
-
-	if running {
-		box = box.BorderFx(m.borderLoop.Float(), fx.Comet{
-			Color:  lipgloss.Color(gradientMiddle),
-			Length: 12,
-		})
-	}
-	return box
 }
 
 // globalLogPanelNode draws the activity log using bloom.Viewport with live
