@@ -12,9 +12,11 @@ import (
 
 	"bloomfx.dev/bloom"
 	"bloomfx.dev/bloom/anim"
+	"bloomfx.dev/bloom/style"
+	"bloomfx.dev/petals/feedback"
+	"bloomfx.dev/petals/feedback/toast"
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"go.dalton.dog/spruce/internal/config"
 	"go.dalton.dog/spruce/internal/core"
@@ -62,12 +64,6 @@ type row struct {
 	update core.Update
 }
 
-// toastItem is one transient notification stacked in the bottom-right corner.
-type toastItem struct {
-	text     string
-	presence anim.Presence
-}
-
 // srcState tracks live progress for one backend during Applying.
 type srcState struct {
 	phase       string
@@ -101,6 +97,185 @@ type srcState struct {
 	started     time.Time
 	statusSince time.Time // when st.status last changed
 	finishedAt  time.Time // freezes the elapsed timer
+
+	// Bloom feedback petals driving this panel's live bars and phase spinner.
+	bar        *feedback.Progress
+	barStarted bool
+	rowBars    map[string]*feedback.Progress
+	rowStatus  map[string]pkgStat
+	statusSpin *feedback.Spinner
+}
+
+// ensureOverallBar returns this backend's overall feedback.Progress bar,
+// creating it lazily (e.g. for unit tests that construct srcState directly).
+func (st *srcState) ensureOverallBar(met *feedback.Metronome) *feedback.Progress {
+	if st.bar == nil {
+		st.bar = feedback.NewProgress().
+			StylesFunc(spruceOverallBarStyles).
+			Readouts(feedback.Percent)
+		if met != nil {
+			st.bar.Metronome(met)
+		}
+	}
+	return st.bar
+}
+
+// ensureStatusSpin returns this backend's phase spinner (for "preparing…" and
+// indeterminate hook phases), creating it lazily when needed.
+func (st *srcState) ensureStatusSpin(met *feedback.Metronome) *feedback.Spinner {
+	if st.statusSpin == nil {
+		st.statusSpin = feedback.NewSpinner("preparing…").
+			StylesFunc(spruceDotsSpinnerStyles)
+		if met != nil {
+			st.statusSpin.Metronome(met)
+		}
+	}
+	return st.statusSpin
+}
+
+// rowBarFor returns the per-package feedback.Progress bar for name, updating
+// its status style and target value without rebuilding styles unnecessarily.
+// Pass w == 0 outside layout so width is only applied once the panel width is
+// known.
+func (st *srcState) rowBarFor(name string, status pkgStat, frac float64, w int, met *feedback.Metronome) (*feedback.Progress, tea.Cmd) {
+	if st.rowBars == nil {
+		st.rowBars = map[string]*feedback.Progress{}
+		st.rowStatus = map[string]pkgStat{}
+	}
+	p, ok := st.rowBars[name]
+	if !ok {
+		stCopy := status
+		p = feedback.NewProgress().
+			Readouts(0).
+			StylesFunc(func(sc style.Scope) feedback.ProgressStyles {
+				return spruceRowBarStyles(sc, stCopy)
+			})
+		if w > 0 {
+			p.Width(w)
+		}
+		if met != nil {
+			p.Metronome(met)
+		}
+		p.Set(clamp01(frac))
+		st.rowBars[name] = p
+		st.rowStatus[name] = status
+		if status == statActive {
+			return p, p.Start()
+		}
+		return p, nil
+	}
+	if w > 0 {
+		p.Width(w)
+	}
+	var cmds []tea.Cmd
+	if st.rowStatus[name] != status {
+		stCopy := status
+		p.StylesFunc(func(sc style.Scope) feedback.ProgressStyles {
+			return spruceRowBarStyles(sc, stCopy)
+		})
+		st.rowStatus[name] = status
+		if status == statActive {
+			cmds = append(cmds, p.Start())
+		}
+	}
+	target := clamp01(frac)
+	if status == statDone {
+		p.Set(1)
+	} else if target != p.Value() {
+		cmds = append(cmds, p.To(target))
+	}
+	return p, tea.Batch(cmds...)
+}
+
+// syncFeedback updates this backend's overall progress bar, per-row bars, and
+// phase spinner to match its latest state.
+func (st *srcState) syncFeedback(pkgs []core.Update, met *feedback.Metronome) tea.Cmd {
+	var cmds []tea.Cmd
+	bar := st.ensureOverallBar(met)
+	spin := st.ensureStatusSpin(met)
+
+	if st.finished || st.failed {
+		if st.failed {
+			spin.Finish(feedback.Failed)
+		} else {
+			spin.Finish(feedback.Succeeded)
+			bar.Total(1).Set(1)
+		}
+		for i, u := range pkgs {
+			status := pkgRowStatus(i, u.Name, st)
+			_, cmd := st.rowBarFor(u.Name, status, rowFraction(status, u.Name, st), 0, met)
+			cmds = append(cmds, cmd)
+		}
+		return tea.Batch(cmds...)
+	}
+
+	frac := applyOverallFraction(pkgs, st)
+	preparing := st.item == "" && st.done == 0 && frac == 0
+	if st.indeterminate || preparing {
+		if bar.Known() {
+			bar.Total(0).Readouts(0)
+		}
+		if !st.barStarted {
+			st.barStarted = true
+			cmds = append(cmds, bar.Start())
+		}
+		label := st.status
+		if label == "" {
+			if st.indeterminate {
+				label = "working…"
+			} else {
+				label = "preparing…"
+			}
+		}
+		spin.Label(label)
+		if !spin.Spinning() {
+			cmds = append(cmds, spin.Start())
+		}
+	} else {
+		if !bar.Known() {
+			bar.Total(1).Readouts(feedback.Percent)
+		}
+		if !st.barStarted {
+			st.barStarted = true
+			cmds = append(cmds, bar.Start())
+		}
+		if f := clamp01(frac); f != bar.Value() {
+			cmds = append(cmds, bar.To(f))
+		}
+		if spin.Spinning() {
+			spin.Finish(feedback.Running)
+		}
+	}
+
+	for i, u := range pkgs {
+		status := pkgRowStatus(i, u.Name, st)
+		if status == statActive || st.rowBars[u.Name] != nil {
+			_, cmd := st.rowBarFor(u.Name, status, rowFraction(status, u.Name, st), 0, met)
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// updateFeedback forwards msg to every feedback petal owned by this backend.
+func (st *srcState) updateFeedback(msg tea.Msg) tea.Cmd {
+	var cmds []tea.Cmd
+	if st.bar != nil {
+		if cmd, ok := st.bar.Update(msg); ok {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if st.statusSpin != nil {
+		if cmd, ok := st.statusSpin.Update(msg); ok {
+			cmds = append(cmds, cmd)
+		}
+	}
+	for _, rb := range st.rowBars {
+		if cmd, ok := rb.Update(msg); ok {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // elapsed is how long this backend has been (or was) applying. Zero before the
@@ -291,8 +466,9 @@ type Model struct {
 	logPos          bloom.ViewportPos
 	logFailuresOnly bool
 
-	// Transient toast notifications.
-	toasts []*toastItem
+	// Transient toast notifications backed by bloomfx.dev/petals/feedback/toast.
+	toasts     *toast.Stack
+	rescanning bool
 
 	// Flags from the CLI.
 	autoYes          bool // -y
@@ -304,8 +480,17 @@ type Model struct {
 	// updateVer is the launch-time release check result; nil until it returns.
 	updateVer *versionResult
 
-	tick       int           // spinner & indeterminate bar tick counter
-	ticking    bool          // spinner tick loop is running
+	// Shared metronome and feedback spinners driving all loading indicators.
+	metronome       *feedback.Metronome
+	discoverSpin    *feedback.Spinner
+	checkingSpin    *feedback.Spinner
+	badgeSpin       *feedback.Spinner
+	panelCheckSpins map[string]*feedback.Spinner
+	planSpin        *feedback.Spinner
+	applySpin       *feedback.Spinner
+	cancelSpin      *feedback.Spinner
+	rowSpin         *feedback.Spinner
+
 	borderLoop anim.Sequence // continuous phase driving Box.BorderFx
 }
 
@@ -324,6 +509,7 @@ type Options struct {
 // New builds the initial model. ctx is cancelled when the user quits, which
 // aborts any in-flight backend work.
 func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
+	met := feedback.NewMetronome()
 	m := &Model{
 		ctx:              ctx,
 		cancel:           cancel,
@@ -338,6 +524,7 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		offsets:          map[string]int{},
 		progress:         map[string]*srcState{},
 		planCache:        map[string]core.Plan{},
+		panelCheckSpins:  map[string]*feedback.Spinner{},
 		logBuf:           bloom.NewBuffer(""),
 		logErrBuf:        bloom.NewBuffer(""),
 		logPos:           bloom.ViewportEnd,
@@ -347,25 +534,67 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		dryRun:           opts.DryRun,
 		version:          opts.Version,
 		cfg:              opts.Config,
-		ticking:          true,
+		metronome:        met,
 		borderLoop:       anim.NewLoop(1800*time.Millisecond, anim.FPS(24)),
 	}
+	m.discoverSpin = feedback.NewSpinner("Looking for available package managers…").
+		StylesFunc(spruceDotsSpinnerStyles).
+		Metronome(met)
+	m.checkingSpin = feedback.NewSpinner("checking…").
+		StylesFunc(spruceDotsSpinnerStyles).
+		Metronome(met)
+	m.badgeSpin = feedback.NewSpinner("").
+		StylesFunc(spruceDotsSpinnerStyles).
+		Metronome(met)
+	m.planSpin = feedback.NewSpinner("resolving dependencies…").
+		StylesFunc(spruceDotsSpinnerStyles).
+		ShowElapsed(3 * time.Second).
+		SlowAfter(15 * time.Second).
+		Metronome(met)
+	m.applySpin = feedback.NewSpinner("applying").
+		StylesFunc(spruceDotsSpinnerStyles).
+		Metronome(met)
+	m.cancelSpin = feedback.NewSpinner("cancelling…").
+		StylesFunc(spruceWarningSpinnerStyles).
+		Metronome(met)
+	m.rowSpin = feedback.NewSpinner("").
+		StylesFunc(spruceBrailleSpinnerStyles).
+		Metronome(met)
+
 	m.ui = bloom.New(
+		bloom.WithTheme(spruceTheme()),
 		bloom.WithFocus(&m.focusMgr),
-		bloom.WithColors(nil, lipgloss.Color(background)),
 		bloom.WithTooltips(bloom.Tooltips{
 			Delay: 350 * time.Millisecond,
 			Warm:  400 * time.Millisecond,
 		}),
 	)
+	m.toasts = toast.New(m.ui).
+		Position(bloom.End, bloom.Start).
+		Margin(1).
+		Focus(&m.focusMgr).
+		Variant(toast.Card)
 	return m
 }
 
-var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-// spin returns the current braille spinner frame.
-func (m *Model) spin() string {
-	return spinnerFrames[m.tick%len(spinnerFrames)]
+// panelCheckSpinner returns the per-backend checking spinner, creating it
+// lazily if needed (e.g. in tests that flip m.checking directly).
+func (m *Model) panelCheckSpinner(src string) *feedback.Spinner {
+	if m.panelCheckSpins == nil {
+		m.panelCheckSpins = map[string]*feedback.Spinner{}
+	}
+	if sp, ok := m.panelCheckSpins[src]; ok {
+		return sp
+	}
+	sp := feedback.NewSpinner("checking for updates…").
+		StylesFunc(spruceDotsSpinnerStyles).
+		ShowElapsed(5 * time.Second).
+		SlowAfter(20 * time.Second)
+	if m.metronome != nil {
+		sp.Metronome(m.metronome)
+	}
+	m.panelCheckSpins[src] = sp
+	return sp
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -373,54 +602,103 @@ func (m *Model) Init() tea.Cmd {
 		m.ui.Init(),
 		availableCmd(m.demo),
 		checkVersionCmd(m.ctx, m.version),
-		tickCmd(),
-		m.borderLoop.Loop(),
+		m.discoverSpin.Start(),
 	)
 }
 
-// animating reports whether anything on screen needs the spinner/border loop
-// running: discovery, an in-flight Check, plan resolution, or an active apply.
-func (m *Model) animating() bool {
-	return m.state == stateDiscovering || m.state == stateApplying ||
-		m.planning || len(m.checking) > 0
+// borderAnimating reports whether any visible panel box currently displays an
+// animated comet border (checking panels or running apply panels).
+func (m *Model) borderAnimating() bool {
+	return len(m.checking) > 0 || m.state == stateApplying
 }
 
-// notify pushes a toast notification that auto-hides after 3 seconds.
-func (m *Model) notify(text string) tea.Cmd {
-	t := &toastItem{
-		text:     text,
-		presence: anim.NewPresence(anim.Duration(200 * time.Millisecond)),
+// notifyInfo shows an informational toast notification.
+func (m *Model) notifyInfo(text string) tea.Cmd {
+	if m.toasts == nil {
+		return nil
 	}
-	m.toasts = append(m.toasts, t)
-	return t.presence.ShowFor(3 * time.Second)
+	return m.toasts.Show(toast.Info(text))
+}
+
+// notifySuccess shows a success toast notification.
+func (m *Model) notifySuccess(text string) tea.Cmd {
+	if m.toasts == nil {
+		return nil
+	}
+	return m.toasts.Show(toast.Success(text))
+}
+
+// notifyWarning shows a warning toast notification.
+func (m *Model) notifyWarning(text string) tea.Cmd {
+	if m.toasts == nil {
+		return nil
+	}
+	return m.toasts.Show(toast.Warning(text))
+}
+
+// updateFeedback advances all feedback spinners, progress bars, and toasts.
+func (m *Model) updateFeedback(msg tea.Msg) tea.Cmd {
+	var cmds []tea.Cmd
+	for _, sp := range []*feedback.Spinner{
+		m.discoverSpin, m.checkingSpin, m.badgeSpin,
+		m.planSpin, m.applySpin, m.cancelSpin, m.rowSpin,
+	} {
+		if sp != nil {
+			if cmd, ok := sp.Update(msg); ok {
+				cmds = append(cmds, cmd)
+			}
+		}
+	}
+	for _, sp := range m.panelCheckSpins {
+		if sp != nil {
+			if cmd, ok := sp.Update(msg); ok {
+				cmds = append(cmds, cmd)
+			}
+		}
+	}
+	for _, st := range m.progress {
+		if st != nil {
+			cmds = append(cmds, st.updateFeedback(msg))
+		}
+	}
+	if m.toasts != nil {
+		if cmd, ok := m.toasts.Update(msg); ok {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+	isKey := false
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.syncAllPanels()
 
+	case tea.ColorProfileMsg:
+		if m.ui != nil {
+			if depth := style.DepthOf(msg.Profile); depth != m.ui.Theme().Depth() {
+				m.ui.SetTheme(spruceThemeFor(depth))
+			}
+		}
+
 	case tea.KeyPressMsg:
+		isKey = true
+		if m.toasts != nil && (m.toasts.Focused() || (m.toasts.Len() > 0 && msg.String() == "alt+t")) {
+			if cmd, used := m.ui.Key(msg); used {
+				cmds = append(cmds, cmd)
+				break
+			}
+		}
 		_, cmd := m.handleKey(msg)
 		cmds = append(cmds, cmd)
 
 	case bloom.CopyMsg:
 		if len(msg.Text) > 0 {
-			cmds = append(cmds, m.notify(fmt.Sprintf("Copied %d characters", len(msg.Text))))
-		}
-
-	case tickMsg:
-		m.tick++
-		if m.animating() {
-			cmds = append(cmds, tickCmd())
-		} else {
-			m.ticking = false
-			if m.borderLoop.Animating() {
-				m.borderLoop.Stop()
-			}
+			cmds = append(cmds, m.notifySuccess(fmt.Sprintf("Copied %d characters", len(msg.Text))))
 		}
 
 	case availableMsg:
@@ -443,14 +721,34 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, waitForEvent(m.applyCh))
 
 	case applyEventMsg:
-		m.applyEvent(msg.ev)
-		cmds = append(cmds, waitForEvent(m.applyCh))
+		cmds = append(cmds, m.applyEvent(msg.ev), waitForEvent(m.applyCh))
 
 	case applyDoneMsg:
 		if m.cancelling {
 			return m, tea.Quit
 		}
 		m.state = stateDone
+		if m.applySpin != nil {
+			m.applySpin.Finish(feedback.Succeeded)
+		}
+		if m.rowSpin != nil {
+			m.rowSpin.Finish(feedback.Succeeded)
+		}
+		if m.cancelSpin != nil {
+			m.cancelSpin.Finish(feedback.Canceled)
+		}
+		for _, st := range m.progress {
+			if st == nil {
+				continue
+			}
+			st.indeterminate = false
+			if st.statusSpin != nil && st.statusSpin.Spinning() {
+				st.statusSpin.Finish(feedback.Succeeded)
+			}
+			if st.bar != nil && !st.bar.Known() {
+				st.bar.Total(1).Set(1)
+			}
+		}
 
 	case cancelTimeoutMsg:
 		if m.cancelling {
@@ -465,14 +763,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateVer = &msg.result
 	}
 
-	// Drive bloom animations (border loop, toasts) and Root (layout animation,
-	// tooltips, hover, mouse handlers).
-	cmds = append(cmds, anim.Update(msg, &m.borderLoop))
-	for _, t := range m.toasts {
-		cmds = append(cmds, t.presence.Update(msg))
+	// Keep the border comet animation aligned with live checking/applying work.
+	if m.borderAnimating() {
+		if !m.borderLoop.Animating() {
+			cmds = append(cmds, m.borderLoop.Loop())
+		}
+	} else if m.borderLoop.Animating() {
+		m.borderLoop.Stop()
 	}
-	m.toasts = slices.DeleteFunc(m.toasts, func(t *toastItem) bool { return !t.presence.Visible() })
-	cmds = append(cmds, m.ui.Update(msg))
+
+	// Drive bloom animations, feedback petals (spinners, progress bars, toasts),
+	// and Root (layout animation, tooltips, hover, mouse handlers). Key presses
+	// are already handled above so Root.Update does not double-process them.
+	cmds = append(cmds, anim.Update(msg, &m.borderLoop))
+	cmds = append(cmds, m.updateFeedback(msg))
+	if !isKey {
+		cmds = append(cmds, m.ui.Update(msg))
+	}
 
 	// Keep m.focus aligned if a mouse click focused a panel via WithFocus.
 	m.syncFocusFromMgr()
@@ -552,6 +859,9 @@ func (m *Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.plans = msg.plans
 	m.planning = false
+	if m.planSpin != nil {
+		m.planSpin.Finish(feedback.Succeeded)
+	}
 	m.stampBrewConsent()
 	m.applying = map[string][]core.Update{}
 	for name, p := range m.plans {
@@ -563,8 +873,8 @@ func (m *Model) onPlansResolved(msg plansResolvedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.state == stateApplying && m.applyCh == nil {
-		m.seedApplyProgress()
-		return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), m.ensureTick())
+		seedCmd := m.seedApplyProgress()
+		return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), seedCmd, m.startApplySpinners(), m.ensureBorderLoop())
 	}
 	return m, nil
 }
@@ -605,10 +915,22 @@ func (m *Model) startApply() (tea.Model, tea.Cmd) {
 	}
 	m.stampBrewConsent()
 	if m.planning {
-		return m, m.ensureTick()
+		return m, tea.Batch(m.startApplySpinners(), m.ensureBorderLoop())
 	}
-	m.seedApplyProgress()
-	return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), m.ensureTick())
+	seedCmd := m.seedApplyProgress()
+	return m, tea.Batch(startApplyCmd(m.ctx, m.plans, m.byName, m.dryRun), seedCmd, m.startApplySpinners(), m.ensureBorderLoop())
+}
+
+// startApplySpinners starts the shared Applying status and active-row spinners.
+func (m *Model) startApplySpinners() tea.Cmd {
+	var cmds []tea.Cmd
+	if m.applySpin != nil {
+		cmds = append(cmds, m.applySpin.Start())
+	}
+	if m.rowSpin != nil {
+		cmds = append(cmds, m.rowSpin.Start())
+	}
+	return tea.Batch(cmds...)
 }
 
 // pendingApplySelection mirrors the selection startPlanning was called with
@@ -636,7 +958,8 @@ func (m *Model) stampBrewConsent() {
 // seedApplyProgress stamps every backend's start time now, so the elapsed
 // timer includes silent prep (dnf5's depsolve can run many seconds before its
 // first event). applyEvent won't reset an already-started clock.
-func (m *Model) seedApplyProgress() {
+func (m *Model) seedApplyProgress() tea.Cmd {
+	var cmds []tea.Cmd
 	for name, p := range m.plans {
 		if len(p.Selected) == 0 {
 			continue
@@ -644,7 +967,9 @@ func (m *Model) seedApplyProgress() {
 		if m.progress[name] == nil {
 			m.progress[name] = &srcState{started: time.Now(), status: "preparing…"}
 		}
+		cmds = append(cmds, m.progress[name].syncFeedback(p.Selected, m.metronome))
 	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -661,7 +986,14 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// quits immediately.
 		if m.state == stateApplying && m.applyCh != nil && !m.cancelling {
 			m.cancelling = true
-			return m, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} })
+			var cancelCmd tea.Cmd
+			if m.cancelSpin != nil {
+				cancelCmd = m.cancelSpin.Start()
+			}
+			return m, tea.Batch(
+				cancelCmd,
+				tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} }),
+			)
 		}
 		return m, tea.Quit
 	}
@@ -669,7 +1001,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// In modal states, let bloom.Focus handle Tab/Shift+Tab and button Press
 	// (Enter/Space on a focused button) before falling back to modal shortcuts.
 	if m.isModalState() && m.ui != nil && m.ui.Frame() != nil {
-		if cmd, ok := m.focusMgr.Update(msg, m.ui.Frame()); ok {
+		if cmd, ok := m.focusMgr.HandleKey(msg, m.ui.Frame()); ok {
 			return m, cmd
 		}
 	}
@@ -788,11 +1120,16 @@ func (m *Model) restartChecks() (tea.Model, tea.Cmd) {
 	if len(backends) == 0 {
 		return m, nil
 	}
-	return m, tea.Batch(
+	m.rescanning = true
+	cmds := []tea.Cmd{
 		startRescanCmd(m.ctx, backends, m.checkGen),
-		m.ensureTick(),
-		m.notify("Rescanning package managers…"),
-	)
+		m.startCheckingSpinners(m.discovered),
+		m.ensureBorderLoop(),
+	}
+	if m.toasts != nil {
+		cmds = append(cmds, m.toasts.Show(toast.Loading("Rescanning package managers").ID("rescan")))
+	}
+	return m, tea.Batch(cmds...)
 }
 
 // returnToUpdates is the fast return from the Done screen: it reuses cached
@@ -935,20 +1272,20 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.DryRun):
 		m.dryRun = !m.dryRun
 		if m.dryRun {
-			return m, m.notify("Dry-run enabled")
+			return m, m.notifyWarning("Dry-run enabled")
 		}
-		return m, m.notify("Dry-run disabled")
+		return m, m.notifyInfo("Dry-run disabled")
 	case key.Matches(msg, m.keys.Review):
 		if m.anySelected() {
 			sel := m.selectionByBackend()
 			if m.blockOnChecking(sel) {
-				return m, m.notify("Wait for " + m.checkWait + " to finish checking")
+				return m, m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
 			}
 			return m.openReview(sel)
 		}
 	case key.Matches(msg, m.keys.InstallPanel):
 		if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
-			return m, m.notify("Wait for " + m.checkWait + " to finish checking")
+			return m, m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
 		}
 		// N, then a, then Enter in one keystroke.
 		m.setAll(false)
@@ -959,7 +1296,7 @@ func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Install):
 		if r, ok := m.currentRow(); ok {
 			if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
-				return m, m.notify("Wait for " + m.checkWait + " to finish checking")
+				return m, m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
 			}
 			return m.openInstallOne(r)
 		}
@@ -986,6 +1323,9 @@ func (m *Model) blockOnChecking(sel map[string][]core.Update) bool {
 func (m *Model) cancelPlanning() {
 	m.planSeq++
 	m.planning = false
+	if m.planSpin != nil {
+		m.planSpin.Finish(feedback.Canceled)
+	}
 	if m.planCancel != nil {
 		m.planCancel()
 		m.planCancel = nil
@@ -1004,7 +1344,11 @@ func (m *Model) startPlanning(sel map[string][]core.Update) (tea.Model, tea.Cmd)
 	m.planning = true
 	planCtx, cancel := context.WithCancel(m.ctx)
 	m.planCancel = cancel
-	return m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, sel, m.byName), m.ensureTick())
+	var spinCmd tea.Cmd
+	if m.planSpin != nil {
+		spinCmd = m.planSpin.Start()
+	}
+	return m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, sel, m.byName), spinCmd)
 }
 
 // cachedPlans returns cached Plans for sel, succeeding only when every
@@ -1176,16 +1520,26 @@ func (m *Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ensureTick restarts the animation loops (spinner tick + bloom border loop),
-// which halt themselves when idle.
-func (m *Model) ensureTick() tea.Cmd {
-	var cmds []tea.Cmd
-	if !m.ticking {
-		m.ticking = true
-		cmds = append(cmds, tickCmd())
-	}
+// ensureBorderLoop starts the continuous border comet loop when not already running.
+func (m *Model) ensureBorderLoop() tea.Cmd {
 	if !m.borderLoop.Animating() {
-		cmds = append(cmds, m.borderLoop.Loop())
+		return m.borderLoop.Loop()
+	}
+	return nil
+}
+
+// startCheckingSpinners starts the checking status/badge spinners and one
+// per-panel checking spinner for each name in names.
+func (m *Model) startCheckingSpinners(names []string) tea.Cmd {
+	var cmds []tea.Cmd
+	if m.checkingSpin != nil {
+		cmds = append(cmds, m.checkingSpin.Start())
+	}
+	if m.badgeSpin != nil {
+		cmds = append(cmds, m.badgeSpin.Start())
+	}
+	for _, name := range names {
+		cmds = append(cmds, m.panelCheckSpinner(name).Start())
 	}
 	return tea.Batch(cmds...)
 }
@@ -1194,6 +1548,9 @@ func (m *Model) ensureTick() tea.Cmd {
 // streaming Check. Ignored backends are recorded for the manage-backends
 // screen but get no panel or Check.
 func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
+	if m.discoverSpin != nil {
+		m.discoverSpin.Finish(feedback.Succeeded)
+	}
 	toCheck := make([]core.Backend, 0, len(msg.backends))
 	for _, b := range msg.backends {
 		name := b.Name()
@@ -1213,7 +1570,11 @@ func (m *Model) onAvailable(msg availableMsg) (tea.Model, tea.Cmd) {
 	if len(toCheck) == 0 {
 		return m, nil
 	}
-	return m, tea.Batch(startCheckCmd(m.ctx, toCheck, m.checkGen), m.ensureTick())
+	return m, tea.Batch(
+		startCheckCmd(m.ctx, toCheck, m.checkGen),
+		m.startCheckingSpinners(m.discovered),
+		m.ensureBorderLoop(),
+	)
 }
 
 func (m *Model) bumpCheckGen(name string) {
@@ -1253,11 +1614,14 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 		if !slices.Contains(m.discovered, name) {
 			m.discovered = append(m.discovered, name)
 		}
-		cmds := []tea.Cmd{m.ensureTick()}
+		cmds := []tea.Cmd{m.ensureBorderLoop()}
 		if b, ok := m.byName[name]; ok {
 			m.bumpCheckGen(name)
 			m.checking[name] = true
-			cmds = append(cmds, startCheckCmd(m.ctx, []core.Backend{b}, m.checkGen))
+			cmds = append(cmds,
+				startCheckCmd(m.ctx, []core.Backend{b}, m.checkGen),
+				m.startCheckingSpinners([]string{name}),
+			)
 		}
 		if !m.demo {
 			cmds = append(cmds, saveConfigCmd(m.cfg))
@@ -1270,6 +1634,18 @@ func (m *Model) toggleIgnored(name string) tea.Cmd {
 	m.bumpCheckGen(name)
 	m.discovered = slices.DeleteFunc(m.discovered, func(s string) bool { return s == name })
 	delete(m.checking, name)
+	if sp, ok := m.panelCheckSpins[name]; ok {
+		sp.Finish(feedback.Canceled)
+		delete(m.panelCheckSpins, name)
+	}
+	if len(m.checking) == 0 {
+		if m.checkingSpin != nil {
+			m.checkingSpin.Finish(feedback.Succeeded)
+		}
+		if m.badgeSpin != nil {
+			m.badgeSpin.Finish(feedback.Succeeded)
+		}
+	}
 	delete(m.errs, name)
 	delete(m.progress, name)
 	m.dropSourceRows(name)
@@ -1291,6 +1667,22 @@ func (m *Model) onChecked(msg checkedMsg) (tea.Model, tea.Cmd) {
 	}
 	if !msg.partial {
 		delete(m.checking, name)
+		if sp, ok := m.panelCheckSpins[name]; ok {
+			if r.Err != nil {
+				sp.Finish(feedback.Failed)
+			} else {
+				sp.Finish(feedback.Succeeded)
+			}
+			delete(m.panelCheckSpins, name)
+		}
+		if len(m.checking) == 0 {
+			if m.checkingSpin != nil {
+				m.checkingSpin.Finish(feedback.Succeeded)
+			}
+			if m.badgeSpin != nil {
+				m.badgeSpin.Finish(feedback.Succeeded)
+			}
+		}
 		if m.checkWait == name {
 			m.checkWait = ""
 		}
@@ -1330,6 +1722,21 @@ func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
 	if len(m.checking) > 0 {
 		return m, nil
 	}
+	var cmds []tea.Cmd
+	if m.rescanning {
+		m.rescanning = false
+		if m.toasts != nil {
+			if n := len(m.errs); n > 0 {
+				cmds = append(cmds, m.toasts.Show(
+					toast.Warning("Rescan finished with errors").
+						Detail(fmt.Sprintf("%d package manager%s failed", n, plural(n))).
+						ID("rescan"),
+				))
+			} else {
+				cmds = append(cmds, m.toasts.Show(toast.Success("Rescan complete").ID("rescan")))
+			}
+		}
+	}
 	if m.autoApplyPending {
 		m.autoApplyPending = false
 		if m.state == stateSelecting && m.anySelected() {
@@ -1340,10 +1747,20 @@ func (m *Model) onCheckDone() (tea.Model, tea.Cmd) {
 			m.state = stateApplying
 			planCtx, cancel := context.WithCancel(m.ctx)
 			m.planCancel = cancel
-			return m, tea.Batch(resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName), m.ensureTick())
+			if m.planSpin != nil {
+				cmds = append(cmds, m.planSpin.Start())
+			}
+			cmds = append(cmds,
+				resolvePlansCmd(planCtx, m.planSeq, m.selectionByBackend(), m.byName),
+				m.startApplySpinners(),
+				m.ensureBorderLoop(),
+			)
 		}
 	}
-	return m, nil
+	if len(cmds) == 0 {
+		return m, nil
+	}
+	return m, tea.Batch(cmds...)
 }
 
 // --- selection helpers -----------------------------------------------------
@@ -1423,7 +1840,7 @@ func (m *Model) selectionByBackend() map[string][]core.Update {
 
 // --- apply event handling --------------------------------------------------
 
-func (m *Model) applyEvent(ev core.ProgressEvent) {
+func (m *Model) applyEvent(ev core.ProgressEvent) tea.Cmd {
 	st := m.progress[ev.Source]
 	if st == nil {
 		st = &srcState{}
@@ -1529,6 +1946,7 @@ func (m *Model) applyEvent(ev core.ProgressEvent) {
 	if st.item != "" && indexOfPkg(m.applying[ev.Source], st.item) >= 0 {
 		st.anchor = st.item
 	}
+	return st.syncFeedback(m.applying[ev.Source], m.metronome)
 }
 
 // indexOfPkg is name's position in pkgs, or -1 (e.g. a dependency PackageKit

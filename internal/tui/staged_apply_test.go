@@ -75,7 +75,7 @@ func TestFetchedRowShowsRealDownload(t *testing.T) {
 }
 
 // During indeterminate phases (e.g. PackageKit RUN_HOOK with Percentage=101),
-// the footer must animate across ticks and display the active hook + phase age.
+// the footer must animate across time and display the active hook + phase age.
 func TestIndeterminateHookFooterAnimatesAndShowsPhaseTime(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{})
 	m.applyEvent(core.ProgressEvent{Kind: core.EventOverall, Source: "system", Fraction: -1})
@@ -88,13 +88,12 @@ func TestIndeterminateHookFooterAnimatesAndShowsPhaseTime(t *testing.T) {
 	st.statusSince = time.Now().Add(-65 * time.Second)
 
 	pkgs := []core.Update{{Name: "kernel-core"}}
-	m.tick = 0
-	line0 := m.applyBottomLine(pkgs, st, 1, 1.0, 0, 72)
-	m.tick = 8
-	line1 := m.applyBottomLine(pkgs, st, 1, 1.0, 0, 72)
+	line0 := m.ui.Render(72, 1, m.applyBottomNode(pkgs, st, 1, 1.0, 0))
+	time.Sleep(120 * time.Millisecond)
+	line1 := m.ui.Render(72, 1, m.applyBottomNode(pkgs, st, 1, 1.0, 0))
 
 	if line0 == line1 {
-		t.Errorf("indeterminate footer did not animate between ticks:\n  t0=%q\n  t1=%q", line0, line1)
+		t.Errorf("indeterminate footer did not animate over time:\n  t0=%q\n  t1=%q", line0, line1)
 	}
 	plain := ansiRE.ReplaceAllString(line0, "")
 	if !strings.Contains(plain, "building initramfs (dracut)…") {

@@ -3,7 +3,6 @@ package tui
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"bloomfx.dev/bloom"
 	"bloomfx.dev/bloom/fx"
 	"bloomfx.dev/bloom/on"
+	"bloomfx.dev/petals/feedback"
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -67,15 +67,27 @@ func (m *Model) applyingStatusNode(srcs []string) bloom.Child {
 			done++
 		}
 	}
-	status := dimStyle.Render(fmt.Sprintf("%d of %d package managers finished", done, total))
+	var parts []bloom.Child
 	switch {
 	case m.cancelling:
-		status = pinStyle.Render(fmt.Sprintf("%s cancelling…%spress ctrl+c again to force quit", m.spin(), sep))
+		parts = append(parts,
+			bloom.Auto(m.cancelSpin),
+			bloom.Auto(bloom.Text(sep+"press ctrl+c again to force quit").Style(pinStyle).NoWrap()),
+		)
 	case m.state != stateDone:
-		status = dimStyle.Render(fmt.Sprintf("%s applying%s%d of %d package managers finished", m.spin(), sep, done, total))
+		parts = append(parts,
+			bloom.Auto(m.applySpin),
+			bloom.Auto(bloom.Text(fmt.Sprintf("%s%d of %d package managers finished", sep, done, total)).Style(dimStyle).NoWrap()),
+		)
+	default:
+		parts = append(parts,
+			bloom.Auto(bloom.Text(fmt.Sprintf("%d of %d package managers finished", done, total)).Style(dimStyle).NoWrap()),
+		)
 	}
-	status += m.dryRunBadge()
-	return bloom.Text(status).NoWrap()
+	if badge := m.dryRunBadge(); badge != "" {
+		parts = append(parts, bloom.Auto(bloom.Text(badge).NoWrap()))
+	}
+	return bloom.Row(parts...)
 }
 
 // appliedSources is the backends in this apply run, in display order.
@@ -256,13 +268,7 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 
 	pkgList := bloom.List(total, func(pos int) bloom.Child {
 		idx := order[pos]
-		return bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
-			w := ctx.Width()
-			if w <= 0 {
-				w = contentW
-			}
-			return bloom.Text(m.renderApplyRow(idx, pkgs[idx], st, nameW, newW, barW, w)).NoWrap()
-		})
+		return m.applyRowNode(idx, pkgs[idx], st, nameW, newW, barW)
 	}).Offset(offset).ID(listID)
 
 	if !staged && (st == nil || !st.finished) {
@@ -306,13 +312,7 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 			spacerText = "↳ " + strings.TrimSpace(st.phase+" "+st.item)
 		}
 
-		footer := bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
-			w := ctx.Width()
-			if w <= 0 {
-				w = contentW
-			}
-			return bloom.Text(m.applyBottomLine(pkgs, st, done, frac, totalBytes, w)).NoWrap()
-		})
+		footer := m.applyBottomNode(pkgs, st, done, frac, totalBytes)
 
 		body = bloom.Column(
 			bloom.Fill(pkgList),
@@ -361,16 +361,27 @@ func (m *Model) applyPanelNode(src string, colW, index int) bloom.Child {
 // following, word wrapping, mouse text selection, draggable scrollbar, and a
 // clickable failures-only filter chip on the border.
 func (m *Model) globalLogPanelNode() bloom.Child {
-	vp := bloom.Viewport(m.activeLogBuf()).
-		ID(idActivityLog).
-		At(m.logPos).
-		Follow().
-		Wrap(bloom.WrapWords).
-		Selectable().
-		OnScroll(func(p bloom.ViewportPos) tea.Cmd {
-			m.logPos = p
-			return nil
-		})
+	buf := m.activeLogBuf()
+	var content bloom.Child
+	hasLines := buf.Len() > 0
+	if hasLines {
+		content = bloom.Viewport(buf).
+			ID(idActivityLog).
+			At(m.logPos).
+			Follow().
+			Wrap(bloom.WrapWords).
+			Selectable().
+			OnScroll(func(p bloom.ViewportPos) tea.Cmd {
+				m.logPos = p
+				return nil
+			})
+	} else {
+		emptyMsg := "No log output yet"
+		if m.logFailuresOnly {
+			emptyMsg = "No failures recorded"
+		}
+		content = bloom.Centered(bloom.Text(emptyMsg).Style(dimStyle))
+	}
 
 	filterLabel := " all "
 	filterStyle := chipStyle
@@ -387,42 +398,64 @@ func (m *Model) globalLogPanelNode() bloom.Child {
 			return nil
 		}))
 
-	return bloom.Box(statusBoxStyle(colHelp), vp).
+	box := bloom.Box(statusBoxStyle(colHelp), content).
 		Edge(bloom.Top, bloom.Start, panelTitleEdge(0, "Activity Log", "", "")).
-		Edge(bloom.Top, bloom.End, filterChip).
-		Edge(bloom.Right, bloom.Stretch,
+		Edge(bloom.Top, bloom.End, filterChip)
+	if hasLines {
+		box = box.Edge(bloom.Right, bloom.Stretch,
 			bloom.ScrollbarOf(idActivityLog).
 				Style(scrollbarStyle).
 				HoverStyle(scrollbarHoverStyle),
 		)
+	}
+	return box
 }
 
-// renderApplyRow draws one package line in an apply panel.
-func (m *Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, barW, innerW int) string {
+// applyRowNode draws one package line in an apply panel using feedback.Spinner
+// for active items and feedback.Progress for per-row gauges.
+func (m *Model) applyRowNode(i int, u core.Update, st *srcState, nameW, newW, barW int) bloom.Child {
 	status := pkgRowStatus(i, u.Name, st)
 	prepActive := st != nil && !st.finished && !st.failed && st.status != "" &&
 		st.item == "" && i == st.done && st.stage == core.StageNone
 
-	var icon string
+	var iconNode bloom.Child
 	switch {
 	case status == statDone:
-		icon = okStyle.Render("✓")
+		iconNode = bloom.Text(okStyle.Render("✓")).NoWrap()
 	case status == statActive || prepActive:
-		icon = cursorStyle.Render(m.spin())
+		if m.rowSpin != nil {
+			iconNode = m.rowSpin
+		} else {
+			iconNode = bloom.Text(cursorStyle.Render("⠋")).NoWrap()
+		}
 	case status == statFailed:
-		icon = errStyle.Render("✗")
+		iconNode = bloom.Text(errStyle.Render("✗")).NoWrap()
 	case status == statFetched:
-		icon = dimStyle.Render("↓")
+		iconNode = bloom.Text(dimStyle.Render("↓")).NoWrap()
 	default:
-		icon = dimStyle.Render("○")
+		iconNode = bloom.Text(dimStyle.Render("○")).NoWrap()
 	}
 
-	name := padRight(truncate(u.DisplayName(), nameW), nameW)
-	nv := padRight(truncate(displayVersion(u.NewVersion), newW), newW)
-	line := fmt.Sprintf("%s %s  %s", icon, name, dimStyle.Render(nv))
+	cells := []bloom.Child{
+		bloom.Fixed(1, iconNode),
+		bloom.Fixed(1, nil),
+		bloom.Fixed(nameW, bloom.Text(truncate(u.DisplayName(), nameW)).NoWrap()),
+		bloom.Fixed(2, nil),
+		bloom.Fixed(newW, bloom.Text(truncate(displayVersion(u.NewVersion), newW)).Style(dimStyle).NoWrap()),
+	}
 
 	if barW > 0 {
-		line += "  " + rowProgressBar(rowFraction(status, u.Name, st), barW, status)
+		var barNode bloom.Child
+		if st != nil {
+			rb, _ := st.rowBarFor(u.Name, status, rowFraction(status, u.Name, st), barW, m.metronome)
+			barNode = rb
+		} else {
+			barNode = bloom.Text(strings.Repeat("─", barW)).Style(dimStyle).NoWrap()
+		}
+		cells = append(cells,
+			bloom.Fixed(2, nil),
+			bloom.Fixed(barW, barNode),
+		)
 	}
 
 	note := ""
@@ -433,11 +466,12 @@ func (m *Model) renderApplyRow(i int, u core.Update, st *srcState, nameW, newW, 
 		note = st.status
 	}
 	if note != "" {
-		if avail := innerW - lipgloss.Width(line) - 4; avail > 0 {
-			line += "  " + dimStyle.Render("· "+truncate(note, avail))
-		}
+		cells = append(cells,
+			bloom.Fixed(2, nil),
+			bloom.Fill(bloom.Text("· "+note).Style(dimStyle).Truncate()),
+		)
 	}
-	return line
+	return bloom.Row(cells...)
 }
 
 // applyActiveNote is the active package's phase plus, when the backend reports
@@ -469,12 +503,13 @@ func applyActiveNote(u core.Update, st *srcState) string {
 	return strings.TrimSpace(note + " " + pct)
 }
 
-// applyBottomLine is the panel's footer: an error, a done note, or the overall
-// progress bar with a size/rate/ETA cluster when sizes are known.
-func (m *Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac float64, totalBytes int64, w int) string {
+// applyBottomNode is the panel's footer: an error, a done summary, an
+// indeterminate sweeping progress bar + calm status spinner, or a determinate
+// spring-animated gradient BlockBar with rate/ETA readout.
+func (m *Model) applyBottomNode(pkgs []core.Update, st *srcState, done int, frac float64, totalBytes int64) bloom.Child {
 	switch {
 	case st != nil && st.failed:
-		return errStyle.Render(truncate("✗ "+st.errText, max(w, 1)))
+		return bloom.Text("✗ " + st.errText).Style(errStyle).Truncate()
 	case st != nil && st.finished:
 		summary := fmt.Sprintf("%d upgraded", done)
 		note := okStyle.Render("✓ done (" + summary + ")")
@@ -485,52 +520,69 @@ func (m *Model) applyBottomLine(pkgs []core.Update, st *srcState, done int, frac
 		if d := st.elapsed(); d > 0 {
 			note += dimStyle.Render(sepTight + formatDuration(d))
 		}
-		return note
+		return bloom.Text(note).NoWrap()
 	default:
-		if st != nil && !st.finished && st.indeterminate {
+		preparing := st != nil && !st.finished && st.item == "" && done == 0 && frac == 0
+		if st != nil && !st.finished && (st.indeterminate || preparing) {
 			label := st.status
 			if label == "" {
-				label = "working…"
+				if st.indeterminate {
+					label = "working…"
+				} else {
+					label = "preparing…"
+				}
 			}
+			bar := st.ensureOverallBar(m.metronome)
+			if bar.Known() {
+				bar.Total(0).Readouts(0)
+			}
+			spin := st.ensureStatusSpin(m.metronome)
+			spin.Label(label)
+
+			statusParts := []bloom.Child{bloom.Auto(spin)}
 			if d := st.statusElapsed(); d >= 5*time.Second {
-				label += sepTight + formatDuration(d)
+				durStyle := dimStyle
+				if d >= 30*time.Second {
+					durStyle = pinStyle
+				}
+				statusParts = append(statusParts,
+					bloom.Auto(bloom.Text(sepTight+formatDuration(d)).Style(durStyle).NoWrap()),
+				)
 			}
-			right := m.spin() + " " + label
-			const minBar = 8
-			if rightW := lipgloss.Width(right); rightW+2+minBar <= w {
-				barW := max(w-rightW-2, minBar)
-				return indeterminateBar(barW, m.tick) + "  " + dimStyle.Render(right)
-			}
-			return dimStyle.Render(truncate(right, max(w, 1)))
+			return bloom.Row(
+				bloom.Fill(bar).Min(8).Collapsible(1),
+				bloom.Auto(bloom.Row(statusParts...)),
+			).Gap(2)
 		}
-		if st != nil && !st.finished && st.item == "" && done == 0 && frac == 0 {
-			label := st.status
-			if label == "" {
-				label = "preparing…"
-			}
-			if d := st.statusElapsed(); d >= 5*time.Second {
-				label += sepTight + formatDuration(d)
-			}
-			return dimStyle.Render(truncate(m.spin()+" "+label, max(w, 1)))
-		}
+
 		frac = clamp01(frac)
+		var bar *feedback.Progress
+		if st != nil {
+			bar = st.ensureOverallBar(m.metronome)
+			if !bar.Known() {
+				bar.Total(1).Readouts(feedback.Percent)
+			}
+			if !st.barStarted {
+				bar.Set(frac)
+			}
+		} else {
+			bar = feedback.NewProgress().
+				StylesFunc(spruceOverallBarStyles).
+				Readouts(feedback.Percent).
+				Set(frac)
+		}
+
 		right := rateETA(st, frac, totalBytes)
 		if st != nil && (st.dlFrac != nil || st.hasOverall) {
 			right = stagedCluster(pkgs, st, totalBytes)
 		}
-		const minBar = 8
-		if right != "" && lipgloss.Width(right)+2+minBar > w {
-			right = ""
-		}
-		barW := w
-		if right != "" {
-			barW = max(w-lipgloss.Width(right)-2, minBar)
-		}
-		bar := progressBar(frac, barW, st)
 		if right == "" {
 			return bar
 		}
-		return bar + "  " + dimStyle.Render(right)
+		return bloom.Row(
+			bloom.Fill(bar).Min(12),
+			bloom.Auto(bloom.Text(right).Style(dimStyle).NoWrap()).Collapsible(1),
+		).Gap(2)
 	}
 }
 
@@ -635,92 +687,6 @@ func applyColumns(pkgs []core.Update, innerW int) (nameW, newW int) {
 		}
 	}
 	return nameW, newW
-}
-
-// progressBar renders an overall bar for fraction f, colored by st's state.
-func progressBar(f float64, w int, st *srcState) string {
-	fill := colAccent
-	switch {
-	case st != nil && st.failed:
-		fill = colErr
-	case st != nil && st.finished:
-		fill = colOk
-	}
-	return coloredBar(f, w, fill)
-}
-
-// rowProgressBar draws one apply row's bar, colored by its status.
-func rowProgressBar(f float64, w int, status pkgStat) string {
-	fill := colDim
-	switch status {
-	case statActive:
-		fill = colAccent
-	case statDone:
-		fill = colOk
-	case statFailed:
-		fill = colErr
-	}
-	if w < 6 {
-		return coloredBar(f, w, fill)
-	}
-	return renderedLBrack + coloredBar(f, w-2, fill) + renderedRBrack
-}
-
-func barFillStyle(fill string) lipgloss.Style {
-	switch fill {
-	case colAccent:
-		return barAccentStyle
-	case colOk:
-		return okStyle
-	case colErr:
-		return errStyle
-	case colDim:
-		return dimStyle
-	default:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(fill))
-	}
-}
-
-// coloredBar renders a ████░░░░ bar of width w with a dim empty track.
-func coloredBar(f float64, w int, fill string) string {
-	if w < 4 {
-		return strings.Repeat(" ", max(w, 0))
-	}
-	filled := int(math.Round(clamp01(f) * float64(w)))
-	var b strings.Builder
-	if filled > 0 {
-		b.WriteString(barFillStyle(fill).Render(strings.Repeat("█", filled)))
-	}
-	if empty := w - filled; empty > 0 {
-		b.WriteString(dimStyle.Render(strings.Repeat("░", empty)))
-	}
-	return b.String()
-}
-
-// indeterminateBar renders an animated bouncing segment across a dim track.
-func indeterminateBar(w, tick int) string {
-	if w < 4 {
-		return strings.Repeat(" ", max(w, 0))
-	}
-	seg := clampInt(w/4, 2, 6)
-	travel := w - seg
-	if travel <= 0 {
-		return barAccentStyle.Render(strings.Repeat("█", w))
-	}
-	step := tick % (2 * travel)
-	pos := step
-	if step > travel {
-		pos = 2*travel - step
-	}
-	var b strings.Builder
-	if pos > 0 {
-		b.WriteString(dimStyle.Render(strings.Repeat("░", pos)))
-	}
-	b.WriteString(barAccentStyle.Render(strings.Repeat("█", seg)))
-	if tail := w - pos - seg; tail > 0 {
-		b.WriteString(dimStyle.Render(strings.Repeat("░", tail)))
-	}
-	return b.String()
 }
 
 // rowFraction derives an apply row's bar fill from its status.

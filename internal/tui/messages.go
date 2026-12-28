@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"sync"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -12,14 +11,6 @@ import (
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/version"
 )
-
-// animFPS is the single animation clock driving the rotating gradient border,
-// braille spinner, and indeterminate progress bar in lockstep.
-const animFPS = 12
-
-func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second/animFPS, func(time.Time) tea.Msg { return tickMsg{} })
-}
 
 // --- message types ---------------------------------------------------------
 
@@ -53,7 +44,6 @@ type plansResolvedMsg struct {
 	plans    map[string]core.Plan
 	planErrs map[string]bool // backends whose Plan() returned an error (skip planCache)
 }
-type tickMsg struct{}
 
 type versionResult = version.Result
 
