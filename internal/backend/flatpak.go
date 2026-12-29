@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/dustin/go-humanize"
+	"github.com/lrstanley/go-nf/glyphs/fa"
 
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/ptyrun"
@@ -17,7 +18,7 @@ import (
 type Flatpak struct{}
 
 func (Flatpak) Name() string  { return "flatpak" }
-func (Flatpak) Icon() string  { return "" }       // nf-fa-cube
+func (Flatpak) Icon() string  { return fa.Cube.String() }
 func (Flatpak) Color() string { return "#4a90d9" } // blue — the Flatpak brand
 
 func (Flatpak) Available() bool {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lrstanley/go-nf/glyphs/fa"
+
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
@@ -21,7 +23,7 @@ import (
 type Brew struct{}
 
 func (Brew) Name() string  { return "brew" }
-func (Brew) Icon() string  { return "" }       // nf-fa-beer
+func (Brew) Icon() string  { return fa.Beer.String() }
 func (Brew) Color() string { return "#f6b552" } // amber — the Homebrew mug
 
 func (Brew) Available() bool {

@@ -18,14 +18,14 @@ func DemoBackends() []core.Backend {
 	// A package downloads in 4 ticks of applyStep and installs in ~2 more. The
 	// smaller managers are paced so everything finishes smoothly within ~16s.
 	return []core.Backend{
-		demoBackend{name: "system", icon: "", color: "#a3be8c", count: 42, checkDelay: 3600 * time.Millisecond, applyStep: 90 * time.Millisecond, staged: true},
-		demoBackend{name: "brew", icon: "", color: "#f6b552", count: 6, checkDelay: 1200 * time.Millisecond, applyStep: 420 * time.Millisecond},
-		demoBackend{name: "flatpak", icon: "", color: "#4a90d9", count: 3, checkDelay: 2200 * time.Millisecond, applyStep: 560 * time.Millisecond, failApply: true},
-		demoBackend{name: "snap", icon: "", color: "#e95420", count: 0, checkDelay: 800 * time.Millisecond, applyStep: 500 * time.Millisecond},
-		demoBackend{name: "go", icon: "", color: "#00add8", count: 4, checkDelay: 1600 * time.Millisecond, applyStep: 540 * time.Millisecond},
-		demoBackend{name: "npm", icon: "", color: "#cb3837", count: 5, checkDelay: 1900 * time.Millisecond, applyStep: 460 * time.Millisecond},
-		demoBackend{name: "pipx", icon: "", color: "#ffd43b", count: 3, checkDelay: 1400 * time.Millisecond, applyStep: 520 * time.Millisecond},
-		demoBackend{name: "uv", icon: "", color: "#de5fe9", count: 2, checkDelay: 1000 * time.Millisecond, applyStep: 620 * time.Millisecond},
+		demoBackend{name: "system", icon: PackageKit{}.Icon(), color: "#a3be8c", count: 42, checkDelay: 3600 * time.Millisecond, applyStep: 90 * time.Millisecond, staged: true},
+		demoBackend{name: "brew", icon: Brew{}.Icon(), color: "#f6b552", count: 6, checkDelay: 1200 * time.Millisecond, applyStep: 420 * time.Millisecond},
+		demoBackend{name: "flatpak", icon: Flatpak{}.Icon(), color: "#4a90d9", count: 3, checkDelay: 2200 * time.Millisecond, applyStep: 560 * time.Millisecond, failApply: true},
+		demoBackend{name: "snap", icon: Snap{}.Icon(), color: "#e95420", count: 0, checkDelay: 800 * time.Millisecond, applyStep: 500 * time.Millisecond},
+		demoBackend{name: "go", icon: Go{}.Icon(), color: "#00add8", count: 4, checkDelay: 1600 * time.Millisecond, applyStep: 540 * time.Millisecond},
+		demoBackend{name: "npm", icon: Npm{}.Icon(), color: "#cb3837", count: 5, checkDelay: 1900 * time.Millisecond, applyStep: 460 * time.Millisecond},
+		demoBackend{name: "pipx", icon: Pipx{}.Icon(), color: "#ffd43b", count: 3, checkDelay: 1400 * time.Millisecond, applyStep: 520 * time.Millisecond},
+		demoBackend{name: "uv", icon: Uv{}.Icon(), color: "#de5fe9", count: 2, checkDelay: 1000 * time.Millisecond, applyStep: 620 * time.Millisecond},
 	}
 }
 

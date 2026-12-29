@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lrstanley/go-nf/glyphs/dev"
+
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
@@ -20,7 +22,7 @@ import (
 type Npm struct{}
 
 func (Npm) Name() string  { return "npm" }
-func (Npm) Icon() string  { return "" }       // nf-dev-npm
+func (Npm) Icon() string  { return dev.Npm.String() }
 func (Npm) Color() string { return "#cb3837" } // npm red
 
 func (Npm) Available() bool {

@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/lrstanley/go-nf/glyphs/seti"
 	"golang.org/x/mod/semver"
 
 	"go.dalton.dog/spruce/internal/core"
@@ -22,7 +23,7 @@ import (
 type Go struct{}
 
 func (Go) Name() string  { return "go" }
-func (Go) Icon() string  { return "" }       // nf-seti-go
+func (Go) Icon() string  { return seti.Go.String() }
 func (Go) Color() string { return "#00add8" } // gopher cyan — the Go brand
 
 func (Go) Available() bool {

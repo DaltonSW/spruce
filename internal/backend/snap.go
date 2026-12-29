@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/lrstanley/go-nf/glyphs/linux"
+
 	"go.dalton.dog/spruce/internal/core"
 )
 
@@ -21,7 +23,7 @@ const snapSocket = "/run/snapd.socket"
 type Snap struct{}
 
 func (Snap) Name() string  { return "snap" }
-func (Snap) Icon() string  { return "" }       // nf-linux-ubuntu
+func (Snap) Icon() string  { return linux.Ubuntu.String() }
 func (Snap) Color() string { return "#e95420" } // orange — Snapcraft/Ubuntu
 
 func (Snap) Available() bool {

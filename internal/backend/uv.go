@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/lrstanley/go-nf/glyphs/dev"
+
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
@@ -19,7 +21,7 @@ import (
 type Uv struct{}
 
 func (Uv) Name() string  { return "uv" }
-func (Uv) Icon() string  { return "" }       // nf-dev-python
+func (Uv) Icon() string  { return dev.Python.String() }
 func (Uv) Color() string { return "#de5fe9" } // uv's magenta/purple mark
 
 func (Uv) Available() bool {

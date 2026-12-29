@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lrstanley/go-nf/glyphs/dev"
+
 	"go.dalton.dog/spruce/internal/core"
 	"go.dalton.dog/spruce/internal/ptyrun"
 )
@@ -23,7 +25,7 @@ import (
 type Pipx struct{}
 
 func (Pipx) Name() string  { return "pipx" }
-func (Pipx) Icon() string  { return "" }       // nf-dev-python
+func (Pipx) Icon() string  { return dev.Python.String() }
 func (Pipx) Color() string { return "#ffd43b" } // Python yellow
 
 func (Pipx) Available() bool {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/lrstanley/go-nf/glyphs/fa"
 
 	"go.dalton.dog/spruce/internal/core"
 )
@@ -137,7 +138,7 @@ func formatPkApplyError(err error) string {
 }
 
 func (PackageKit) Name() string  { return "system" }
-func (PackageKit) Icon() string  { return "" }       // nf-fa-linux (Tux)
+func (PackageKit) Icon() string  { return fa.Linux.String() }
 func (PackageKit) Color() string { return "#a3be8c" } // green — core system packages
 
 func (PackageKit) Available() bool {
