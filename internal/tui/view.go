@@ -24,22 +24,6 @@ func bannerNode() fig.TextNode {
 	return cachedBanner
 }
 
-// versionNotice returns the version / update-available lines shown below the
-// banner, joined by newlines (empty when neither is set).
-func (m *Model) versionNotice() string {
-	var lines []string
-	if m.updateVer != nil && m.updateVer.Available {
-		lines = append(lines, dimStyle.Render("↑ spruce "+m.updateVer.Latest+" is available"))
-	}
-	if m.version != "" {
-		lines = append(lines, gradientText(m.version))
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.Join(lines, "\n")
-}
-
 // headerNoticeCount returns how many notice lines sit under the banner.
 func (m *Model) headerNoticeCount() int {
 	n := 0

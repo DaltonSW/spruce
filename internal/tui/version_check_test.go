@@ -17,32 +17,36 @@ func stripANSI(s string) string {
 	return ansiRe.ReplaceAllString(s, "")
 }
 
-func TestVersionNoticeContent(t *testing.T) {
+func TestHeaderVersionNoticeStates(t *testing.T) {
 	m := New(context.TODO(), func() {}, Options{Version: "v1.0.0"})
 	m.updateVer = &versionResult{Available: true, Latest: "v1.2.3"}
-	notice := stripANSI(m.versionNotice())
-	if !strings.Contains(notice, "v1.2.3") {
-		t.Errorf("versionNotice should mention the latest version, got:\n%s", notice)
+	hdr := stripANSI(bloom.Render(100, 0, m.headerNode()))
+	if !strings.Contains(hdr, "v1.2.3") {
+		t.Errorf("header should mention the latest version, got:\n%s", hdr)
 	}
-	if !strings.Contains(notice, "available") {
-		t.Errorf("versionNotice should say 'available', got:\n%s", notice)
+	if !strings.Contains(hdr, "available") {
+		t.Errorf("header should say 'available', got:\n%s", hdr)
 	}
-	if !strings.Contains(notice, "v1.0.0") {
-		t.Errorf("versionNotice should mention the current version, got:\n%s", notice)
+	if !strings.Contains(hdr, "v1.0.0") {
+		t.Errorf("header should mention the current version, got:\n%s", hdr)
 	}
 
 	m2 := New(context.TODO(), func() {}, Options{Version: "v1.0.0"})
-	notice2 := stripANSI(m2.versionNotice())
-	if strings.Contains(notice2, "available") {
-		t.Errorf("versionNotice should not mention 'available' when no update, got:\n%s", notice2)
+	hdr2 := stripANSI(bloom.Render(100, 0, m2.headerNode()))
+	if strings.Contains(hdr2, "available") {
+		t.Errorf("header should not mention 'available' when no update, got:\n%s", hdr2)
 	}
-	if !strings.Contains(notice2, "v1.0.0") {
-		t.Errorf("versionNotice should mention the current version, got:\n%s", notice2)
+	if !strings.Contains(hdr2, "v1.0.0") {
+		t.Errorf("header should mention the current version, got:\n%s", hdr2)
 	}
 
 	m3 := New(context.TODO(), func() {}, Options{})
-	if got := m3.versionNotice(); got != "" {
-		t.Errorf("versionNotice should be empty with no version and no update, got %q", got)
+	hdr3 := stripANSI(bloom.Render(100, 0, m3.headerNode()))
+	if strings.Contains(hdr3, "available") {
+		t.Errorf("header should not mention 'available' with no version or update, got:\n%s", hdr3)
+	}
+	if got := m3.headerNoticeCount(); got != 0 {
+		t.Errorf("headerNoticeCount() = %d, want 0 with no version and no update", got)
 	}
 }
 

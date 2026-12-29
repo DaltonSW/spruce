@@ -52,13 +52,15 @@ spruce --help     # styled help; --version also available
 
 Nothing mutates your system until you pass the single confirmation gate on the review screen. `Check` and `Plan` are strictly read-only; only `Apply` makes changes, and backends needing root satisfy it via polkit/snapd — never raw `sudo`.
 
+Both keyboard and mouse are supported (click panels/rows/buttons, drag scrollbars, or select & copy text from the Activity Log). Press `?` at any time for a searchable keybindings overlay. Panel icons use Nerd Font glyphs, so a [Nerd Font](https://www.nerdfonts.com/) is recommended for the best look.
+
 ## Backends
 
 Each is discovered at runtime; only the ones present on the machine appear.
 
 | Source | Integration |
 |---|---|
-| **system** | PackageKit* over D-Bus — structured signals, polkit auth, no sudo parsing |
+| **system** | PackageKit* over D-Bus — structured signals, polkit auth, no sudo parsing; condenses related subpackages into grouped `(+N)` rows |
 | **brew** | `brew outdated --json=v2` for the list; `brew upgrade` under a PTY for progress |
 | **flatpak** | per-remote `flatpak remote-ls --updates`; `flatpak update -y` to apply |
 | **snap** | snapd REST API over `/run/snapd.socket`; polls the change for progress |
@@ -94,7 +96,7 @@ internal/
   core/        the only thing the TUI depends on: Update, Plan, ProgressEvent, Backend, ProgressiveChecker, Refresher
   backend/     one file per manager + registry (runtime discovery)
   ptyrun/      PTY streaming helper for CLI-wrapped backends (brew, flatpak, go, npm, pipx, uv)
-  tui/         Bubble Tea v2 model/view/layout/modals: Discovering → Selecting → Reviewing → Applying → Done
+  tui/         Bubble Tea v2 + Bloom UI (panels, modals, feedback bars/spinners/toasts, searchable ? help, Activity Log viewport): Discovering → Selecting → Reviewing → Applying → Done
   config/      persisted user preferences (brew ask-mode consent, ignored backends)
   version/     checks GitHub for a newer release, surfaced in the TUI header
 ```
@@ -106,7 +108,7 @@ The flow: check all backends → select in the TUI → resolve a `Plan` → revi
 (the single gate before anything mutates) → run each backend non-interactively,
 streaming `ProgressEvent`s into the UI.
 
-Built with Go + the Charm **v2** stack (`charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`).
+Built with Go + the Charm **v2** stack (`charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`) and [Bloom](https://bloomfx.dev) (`bloomfx.dev/bloom`, `bloomfx.dev/petals`).
 
 ## Status
 

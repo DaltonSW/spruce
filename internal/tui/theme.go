@@ -147,20 +147,20 @@ var (
 	// (e.g. on tea.ColorProfileMsg), avoiding per-frame style allocations.
 	memoDotsSpinner = style.Memo(func(t *style.Theme) feedback.SpinnerStyles {
 		st := feedback.SpinnerStylesFor(t.Scope, feedback.Dots, style.Primary)
-		st.Label = t.Scope.Muted()
-		st.Dull = t.Scope.Muted()
+		st.Label = t.Muted()
+		st.Dull = t.Muted()
 		return st
 	})
 	memoBrailleSpinner = style.Memo(func(t *style.Theme) feedback.SpinnerStyles {
 		st := feedback.SpinnerStylesFor(t.Scope, feedback.Braille, style.Primary)
-		st.Label = t.Scope.Muted()
-		st.Dull = t.Scope.Muted()
+		st.Label = t.Muted()
+		st.Dull = t.Muted()
 		return st
 	})
 	memoWarningSpinner = style.Memo(func(t *style.Theme) feedback.SpinnerStyles {
 		st := feedback.SpinnerStylesFor(t.Scope, feedback.Dots, style.Warning)
-		st.Label = t.Scope.ToneText(style.Warning)
-		st.Dull = t.Scope.ToneText(style.Warning)
+		st.Label = t.ToneText(style.Warning)
+		st.Dull = t.ToneText(style.Warning)
 		return st
 	})
 	memoOverallBar = style.Memo(func(t *style.Theme) feedback.ProgressStyles {
@@ -169,8 +169,8 @@ var (
 			st.Color = feedback.GradientAcross(spruceGradientStops...)
 		}
 		st.Glint = 2400 * time.Millisecond
-		st.Percent = t.Scope.Muted()
-		st.Detail = t.Scope.Muted()
+		st.Percent = t.Muted()
+		st.Detail = t.Muted()
 		return st
 	})
 	memoRowBars = style.Memo(func(t *style.Theme) [5]feedback.ProgressStyles {
@@ -195,14 +195,14 @@ var (
 	memoHelpBar = style.Memo(func(t *style.Theme) help.BarStyles {
 		st := help.DefaultBarStyles(t.Scope)
 		st.Bar = lipgloss.NewStyle().Padding(0, 1)
-		st.Hints.Kbd.Key = t.Scope.ToneText(style.Primary).Bold(true)
-		st.Hints.Label = t.Scope.Muted()
+		st.Hints.Kbd.Key = t.ToneText(style.Primary).Bold(true)
+		st.Hints.Label = t.Muted()
 		return st
 	})
 	memoModalHelpBar = style.Memo(func(t *style.Theme) help.BarStyles {
 		st := help.DefaultBarStyles(t.Scope)
-		st.Hints.Kbd.Key = t.Scope.ToneText(style.Primary).Bold(true)
-		st.Hints.Label = t.Scope.Muted()
+		st.Hints.Kbd.Key = t.ToneText(style.Primary).Bold(true)
+		st.Hints.Label = t.Muted()
 		return st
 	})
 	memoHelpOverlay = style.Memo(func(t *style.Theme) help.OverlayStyles {
@@ -287,16 +287,6 @@ func spruceHelpOverlayStyles(sc style.Scope) help.OverlayStyles {
 
 func spruceStatusBarStyles(sc style.Scope) nav.StatusBarStyles {
 	return memoStatusBar(sc.Theme())
-}
-
-// bannerFonts returns the FIGlet font fallback chain for the spruce wordmark.
-// Bloom picks the first font that fits the available column width.
-func bannerFonts() []*fig.Font {
-	return []*fig.Font{
-		fonts.Pagga(),
-		fonts.Future(),
-		fonts.Mini(),
-	}
 }
 
 // panelBoxStyle returns a Lip Gloss box style for a backend panel: thick and
