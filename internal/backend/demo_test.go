@@ -47,4 +47,7 @@ func TestDemoProgressiveCheck(t *testing.T) {
 	if len(ups) != 5 || ups[0].CurrentVersion == "" || ups[0].SizeBytes == 0 {
 		t.Errorf("final updates not fully populated: %+v", ups[0])
 	}
+	if len(ups[0].Members) < 2 || ups[0].DisplayName() == ups[0].Name {
+		t.Errorf("expected condensed Members on demo system entry, got %+v", ups[0])
+	}
 }

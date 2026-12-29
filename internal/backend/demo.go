@@ -75,17 +75,29 @@ var demoCatalog = map[string][]demoPkg{
 }
 
 var demoSystemNames = []string{
-	"kernel", "kernel-core", "kernel-modules", "mesa-dri-drivers",
-	"mesa-vulkan-drivers", "systemd", "systemd-libs", "glibc",
-	"openssl-libs", "curl", "libcurl", "git-core",
-	"openssh-clients", "pipewire", "wireplumber", "wayland-protocols",
-	"gtk4", "glib2", "gnutls", "sqlite-libs",
-	"python3-libs", "llvm-libs", "clang-libs", "podman",
-	"crun", "containers-common", "NetworkManager", "bluez",
-	"dbus-broker", "polkit", "flatpak-libs", "ostree-libs",
-	"rpm-libs", "dnf5", "libdnf5", "vim-enhanced",
-	"bash", "coreutils", "util-linux", "tzdata",
-	"ca-certificates", "amd-gpu-firmware",
+	"kernel", "mesa", "systemd", "glibc",
+	"openssl-libs", "curl", "git", "openssh-clients",
+	"pipewire", "wireplumber", "wayland-protocols", "gtk4",
+	"glib2", "gnutls", "sqlite-libs", "python3-libs",
+	"llvm", "podman", "crun", "containers-common",
+	"NetworkManager", "bluez", "dbus-broker", "polkit",
+	"flatpak-libs", "ostree-libs", "rpm-libs", "dnf5",
+	"vim-enhanced", "bash", "coreutils", "util-linux",
+	"tzdata", "ca-certificates", "amd-gpu-firmware", "pango",
+	"cairo", "harfbuzz", "fontconfig", "libwayland-client",
+	"gstreamer1", "vulkan-loader",
+}
+
+// demoSystemGroups populates Update.Members on selected system entries so
+// --demo showcases PackageKit's (+N) subpackage condensing and tooltips.
+var demoSystemGroups = map[string][]string{
+	"kernel":  {"kernel", "kernel-core", "kernel-modules", "kernel-modules-core"},
+	"mesa":    {"mesa-dri-drivers", "mesa-filesystem", "mesa-libEGL", "mesa-libGL", "mesa-vulkan-drivers"},
+	"systemd": {"systemd", "systemd-libs", "systemd-networkd", "systemd-udev"},
+	"curl":    {"curl", "libcurl"},
+	"git":     {"git", "git-core", "git-core-doc"},
+	"llvm":    {"llvm-libs", "clang-libs", "lld-libs"},
+	"dnf5":    {"dnf5", "libdnf5"},
 }
 
 type demoBackend struct {
@@ -127,16 +139,37 @@ func (d demoBackend) buildUpdates() []core.Update {
 			name = demoSystemNames[i]
 		}
 		pinned := d.name == "system" && i%13 == 0
-		ups = append(ups, core.Update{
+		cur := fmt.Sprintf("1.%d.0", i%9)
+		next := fmt.Sprintf("1.%d.1", i%9)
+		size := int64(40_000+i*97_000) * int64(1+i%7)
+		u := core.Update{
 			Name:           name,
-			CurrentVersion: fmt.Sprintf("1.%d.0", i%9),
-			NewVersion:     fmt.Sprintf("1.%d.1", i%9),
+			CurrentVersion: cur,
+			NewVersion:     next,
 			Source:         d.name,
 			Kind:           "package",
 			Pinned:         pinned,
 			// Tens of kB to ~200 MB.
-			SizeBytes: int64(40_000+i*97_000) * int64(1+i%7),
-		})
+			SizeBytes: size,
+		}
+		if d.name == "system" {
+			if memberNames, ok := demoSystemGroups[name]; ok {
+				perSize := size / int64(len(memberNames))
+				members := make([]core.Update, len(memberNames))
+				for j, mn := range memberNames {
+					members[j] = core.Update{
+						Name:           mn,
+						CurrentVersion: cur,
+						NewVersion:     next,
+						Source:         d.name,
+						Kind:           "package",
+						SizeBytes:      perSize,
+					}
+				}
+				u.Members = members
+			}
+		}
+		ups = append(ups, u)
 	}
 	return ups
 }
