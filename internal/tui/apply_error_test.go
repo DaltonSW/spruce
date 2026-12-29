@@ -124,8 +124,7 @@ func TestCancelDuringApplyWaitsForCleanup(t *testing.T) {
 	m.applyCh = make(chan core.ProgressEvent)
 
 	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
-	tm, cmd := m.handleKey(ctrlC)
-	m = tm.(*Model)
+	m, cmd := pressKey(m, ctrlC)
 	if ctx.Err() == nil {
 		t.Fatal("Ctrl+C must cancel ctx")
 	}
@@ -146,18 +145,12 @@ func TestCancelDuringApplyWaitsForCleanup(t *testing.T) {
 	}
 
 	_, quitCmd := m.Update(applyDoneMsg{})
-	if quitCmd == nil {
+	if !containsQuit(quitCmd) {
 		t.Fatal("applyDoneMsg while cancelling should return tea.Quit")
 	}
-	if _, ok := quitCmd().(tea.QuitMsg); !ok {
-		t.Fatalf("expected tea.QuitMsg after applyDoneMsg, got %T", quitCmd())
-	}
 
-	_, forceCmd := m.handleKey(ctrlC)
-	if forceCmd == nil {
+	_, forceCmd := pressKey(m, ctrlC)
+	if !containsQuit(forceCmd) {
 		t.Fatal("second Ctrl+C should return tea.Quit")
-	}
-	if _, ok := forceCmd().(tea.QuitMsg); !ok {
-		t.Fatalf("expected tea.QuitMsg on second Ctrl+C, got %T", forceCmd())
 	}
 }

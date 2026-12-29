@@ -207,8 +207,7 @@ func TestReviewBlockedWhileProgressiveCheckRuns(t *testing.T) {
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	install := tea.KeyPressMsg{Code: 'i', Text: "i"}
 	for _, k := range []tea.KeyPressMsg{enter, install} {
-		tm, _ = m.keySelecting(k)
-		got := tm.(*Model)
+		got, _ := pressKey(m, k)
 		if got.state != stateSelecting {
 			t.Fatalf("%q during partial check moved to state %v, want selecting", k.String(), got.state)
 		}
@@ -223,8 +222,7 @@ func TestReviewBlockedWhileProgressiveCheckRuns(t *testing.T) {
 	msg2, _ := extractCheckedMsg(next())
 	tm, _ = m.Update(msg2) // final
 	m = tm.(*Model)
-	tm, _ = m.keySelecting(enter)
-	m = tm.(*Model)
+	m, _ = pressKey(m, enter)
 	if m.state != stateReviewing {
 		t.Fatalf("review after final check: state = %v, want reviewing", m.state)
 	}

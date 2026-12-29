@@ -74,8 +74,7 @@ func TestStalePlansResolvedIgnored(t *testing.T) {
 	m = tm.(*Model)
 	seqA := m.planSeq
 
-	tm, _ = m.keyReviewing(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m = tm.(*Model)
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if m.planning {
 		t.Fatal("leaving review should clear planning")
 	}

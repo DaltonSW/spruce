@@ -8,8 +8,10 @@ import (
 	"bloomfx.dev/bloom"
 	"bloomfx.dev/bloom/style"
 	"bloomfx.dev/petals/feedback"
+	"bloomfx.dev/petals/help"
 	"bloomfx.dev/petals/media/fig"
 	"bloomfx.dev/petals/media/fig/fonts"
+	"bloomfx.dev/petals/nav"
 	"charm.land/lipgloss/v2"
 	colorful "github.com/lucasb-eyer/go-colorful"
 )
@@ -21,8 +23,7 @@ const (
 	// ANSI 0-255 codes
 	colAccent = "13" // bright magenta: the primary accent
 	colDim    = "8"  // grey: secondary text, empty progress track
-	colHelp   = "8"  // grey: help footer, done-state border
-	colGroup  = "14" // bright cyan: footer group labels
+	colHelp   = "8"  // grey: done-state border
 	colOk     = "10" // bright green
 	colErr    = "9"  // bright red
 	colPin    = "11" // bright yellow: (pin) badge, DRY RUN tag
@@ -52,9 +53,7 @@ var (
 	okStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color(colOk))
 	errStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color(colErr))
 	cursorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colAccent)).Bold(true)
-	helpStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(colHelp))
 	helpKeyStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colAccent))
-	helpGroupStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colGroup))
 	barAccentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(colAccent))
 
 	rowHoverStyle = lipgloss.NewStyle().Background(lipgloss.Color("#221f26"))
@@ -193,6 +192,28 @@ var (
 			statFetched: muted,
 		}
 	})
+	memoHelpBar = style.Memo(func(t *style.Theme) help.BarStyles {
+		st := help.DefaultBarStyles(t.Scope)
+		st.Bar = lipgloss.NewStyle().Padding(0, 1)
+		st.Hints.Kbd.Key = t.Scope.ToneText(style.Primary).Bold(true)
+		st.Hints.Label = t.Scope.Muted()
+		return st
+	})
+	memoModalHelpBar = style.Memo(func(t *style.Theme) help.BarStyles {
+		st := help.DefaultBarStyles(t.Scope)
+		st.Hints.Kbd.Key = t.Scope.ToneText(style.Primary).Bold(true)
+		st.Hints.Label = t.Scope.Muted()
+		return st
+	})
+	memoHelpOverlay = style.Memo(func(t *style.Theme) help.OverlayStyles {
+		st := help.DefaultOverlayStyles(t.Scope)
+		ov := t.On(style.Overlay)
+		st.Hints.Kbd.Key = ov.ToneText(style.Primary).Bold(true)
+		return st
+	})
+	memoStatusBar = style.Memo(func(t *style.Theme) nav.StatusBarStyles {
+		return nav.StatusBarStylesFor(t.Scope, nav.StatusFlat)
+	})
 )
 
 // spruceTheme returns the default true-color Bloom style.Theme for spruce.
@@ -250,6 +271,22 @@ func spruceRowBarStyles(sc style.Scope, status pkgStat) feedback.ProgressStyles 
 		return bars[status]
 	}
 	return bars[statPending]
+}
+
+func spruceHelpBarStyles(sc style.Scope) help.BarStyles {
+	return memoHelpBar(sc.Theme())
+}
+
+func spruceModalHelpBarStyles(sc style.Scope) help.BarStyles {
+	return memoModalHelpBar(sc.Theme())
+}
+
+func spruceHelpOverlayStyles(sc style.Scope) help.OverlayStyles {
+	return memoHelpOverlay(sc.Theme())
+}
+
+func spruceStatusBarStyles(sc style.Scope) nav.StatusBarStyles {
+	return memoStatusBar(sc.Theme())
 }
 
 // bannerFonts returns the FIGlet font fallback chain for the spruce wordmark.

@@ -171,8 +171,7 @@ func TestStackedLayout(t *testing.T) {
 	}
 
 	// Tab advances focus to the next panel.
-	tm2, _ := m.keySelecting(tea.KeyPressMsg{Code: tea.KeyTab})
-	m = tm2.(*Model)
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.focus != 1 {
 		t.Errorf("Tab should move focus to the next panel, got focus=%d", m.focus)
 	}
@@ -377,8 +376,7 @@ func TestDryRunToggle(t *testing.T) {
 	}
 	d := tea.KeyPressMsg{Code: 'd', Text: "d"}
 
-	tm, _ := m.keySelecting(d)
-	m = tm.(*Model)
+	m, _ = pressKey(m, d)
 	if !m.dryRun {
 		t.Fatal("d should enable dry run")
 	}
@@ -386,8 +384,7 @@ func TestDryRunToggle(t *testing.T) {
 		t.Errorf("badge should appear when dry run is on:\n%s", m.renderCurrentView())
 	}
 
-	tm, _ = m.keySelecting(d)
-	m = tm.(*Model)
+	m, _ = pressKey(m, d)
 	if m.dryRun {
 		t.Fatal("d should toggle dry run back off")
 	}
@@ -411,14 +408,12 @@ func TestSpaceToggle(t *testing.T) {
 		t.Fatalf("space keypress stringifies to %q, want %q", got, "space")
 	}
 
-	tm, _ := m.keySelecting(space)
-	m = tm.(*Model)
+	m, _ = pressKey(m, space)
 	if m.selected[id] {
 		t.Fatal("space should deselect the focused row")
 	}
 
-	tm, _ = m.keySelecting(space)
-	m = tm.(*Model)
+	m, _ = pressKey(m, space)
 	if !m.selected[id] {
 		t.Fatal("space should re-select the focused row")
 	}
@@ -613,14 +608,12 @@ func TestNumberJump(t *testing.T) {
 		t.Fatalf("focus should start at 0, got %d", m.focus)
 	}
 
-	tm, _ := m.keySelecting(tea.KeyPressMsg{Code: '3', Text: "3"})
-	m = tm.(*Model)
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: '3', Text: "3"})
 	if m.focus != 2 {
 		t.Errorf("pressing 3 should focus panel index 2, got %d", m.focus)
 	}
 
-	tm, _ = m.keySelecting(tea.KeyPressMsg{Code: '9', Text: "9"})
-	m = tm.(*Model)
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: '9', Text: "9"})
 	if m.focus != 2 {
 		t.Errorf("out-of-range digit should be a no-op, focus moved to %d", m.focus)
 	}

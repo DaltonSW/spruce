@@ -57,9 +57,11 @@ func TestApplyEventGlobalLogFiltering(t *testing.T) {
 	}
 }
 
-// keys.LogFilter toggles failures-only; logPos re-pins to the tail.
+// keys.Log.LogFilter toggles failures-only; logPos re-pins to the tail.
 func TestLogFilterTogglesFailuresOnly(t *testing.T) {
-	m := New(context.TODO(), func() {}, Options{})
+	m := gridModel(map[string]int{"npm": 1})
+	m.applying = map[string][]core.Update{"npm": {{Name: "typescript", Source: "npm"}}}
+	m.discovered = []string{"npm"}
 	m.state = stateApplying
 	m.applyEvent(core.ProgressEvent{Kind: core.EventLog, Source: "npm", Text: "resolving dependencies"})
 	m.applyEvent(core.ProgressEvent{Kind: core.EventError, Source: "npm", Item: "typescript", Text: "exit status 1"})
@@ -70,8 +72,7 @@ func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 	}
 
 	filter := tea.KeyPressMsg{Code: 'f', Text: "f"}
-	tm, _ := m.keyLog(filter)
-	m = tm.(*Model)
+	m, _ = pressKey(m, filter)
 	if !m.logFailuresOnly {
 		t.Fatalf("LogFilter should toggle logFailuresOnly on")
 	}
@@ -83,8 +84,7 @@ func TestLogFilterTogglesFailuresOnly(t *testing.T) {
 		t.Fatalf("visibleLog() filtered = %+v, want just the one isError entry", visible)
 	}
 
-	tm, _ = m.keyLog(filter)
-	m = tm.(*Model)
+	m, _ = pressKey(m, filter)
 	if m.logFailuresOnly {
 		t.Fatalf("second LogFilter press should toggle logFailuresOnly back off")
 	}
@@ -131,29 +131,27 @@ func TestLogScrollClamping(t *testing.T) {
 	}
 
 	// Up moves away from ViewportEnd.
-	m.keyLog(up)
+	m, _ = pressKey(m, up)
 	if m.logPos == bloom.ViewportEnd {
 		t.Fatalf("Up from ViewportEnd should scroll up into the buffer")
 	}
 
 	// Home jumps to line 0, and Up from there stays at line 0.
-	m.keyLog(home)
-	m.renderCurrentView()
+	m, _ = pressKey(m, home)
 	if m.logPos.Line != 0 || m.logPos.Row != 0 {
 		t.Fatalf("Home should scroll to top, got %+v", m.logPos)
 	}
-	m.keyLog(up)
+	m, _ = pressKey(m, up)
 	if m.logPos.Line != 0 || m.logPos.Row != 0 {
 		t.Fatalf("Up at top should stay clamped at 0, got %+v", m.logPos)
 	}
 
 	// End jumps back to ViewportEnd, and Down from there stays at ViewportEnd.
-	m.keyLog(end)
-	m.renderCurrentView()
+	m, _ = pressKey(m, end)
 	if m.logPos != bloom.ViewportEnd {
 		t.Fatalf("End should jump to ViewportEnd, got %+v", m.logPos)
 	}
-	m.keyLog(down)
+	m, _ = pressKey(m, down)
 	if m.logPos != bloom.ViewportEnd {
 		t.Fatalf("Down at end should stay at ViewportEnd, got %+v", m.logPos)
 	}

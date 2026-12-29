@@ -1,124 +1,158 @@
 package tui
 
-import "charm.land/bubbles/v2/key"
+import "bloomfx.dev/bloom/key"
 
-// keyMap is the single source of truth for keybindings: handlers match against
-// these and the footer renders from them, so the two can't drift. Bindings
-// without WithHelp exist only for matching.
-type keyMap struct {
+// Scoped keymaps registered with bloom/key so help.Bar, help.Overlay, and user
+// keymaps share one source of truth without cross-screen key conflicts.
+
+type appKeyMap struct {
+	Quit   key.Binding
+	Cancel key.Binding
+}
+
+type panelKeyMap struct {
 	Up           key.Binding
 	Down         key.Binding
 	PageUp       key.Binding
 	PageDown     key.Binding
 	Home         key.Binding
 	End          key.Binding
-	Left         key.Binding
-	Right        key.Binding
-	Tab          key.Binding
-	ShiftTab     key.Binding
-	Jump         key.Binding
 	Toggle       key.Binding
-	All          key.Binding
-	AllGlobal    key.Binding
-	InstallPanel key.Binding
-	None         key.Binding
-	NoneGlobal   key.Binding
-	DryRun       key.Binding
 	Install      key.Binding
-	Review       key.Binding
-	Apply        key.Binding
-	Always       key.Binding
-	Back         key.Binding
-	Quit         key.Binding
-	Cancel       key.Binding
-	QuitDone     key.Binding
-	More         key.Binding
-	Rescan       key.Binding
-	LogFilter    key.Binding
-	Manage       key.Binding
+	InstallPanel key.Binding
+}
+
+type selectingKeyMap struct {
+	Left       key.Binding
+	Right      key.Binding
+	Tab        key.Binding
+	ShiftTab   key.Binding
+	Jump       key.Binding
+	All        key.Binding
+	AllGlobal  key.Binding
+	None       key.Binding
+	NoneGlobal key.Binding
+	DryRun     key.Binding
+	Review     key.Binding
+	Rescan     key.Binding
+	Manage     key.Binding
+}
+
+type modalKeyMap struct {
+	Apply  key.Binding
+	Always key.Binding
+	Back   key.Binding
+}
+
+type logKeyMap struct {
+	Up        key.Binding
+	Down      key.Binding
+	PageUp    key.Binding
+	PageDown  key.Binding
+	Home      key.Binding
+	End       key.Binding
+	LogFilter key.Binding
+}
+
+type doneKeyMap struct {
+	More     key.Binding
+	QuitDone key.Binding
+}
+
+// keyMap bundles every screen's keymap for convenient access on Model.
+type keyMap struct {
+	appKeyMap
+	panelKeyMap
+	selectingKeyMap
+	modalKeyMap
+	Log logKeyMap
+	doneKeyMap
+}
+
+func defaultAppKeys() appKeyMap {
+	return appKeyMap{
+		Quit:   key.New("app.quit", "quit", "q").WithOrder(10).WithWeight(6),
+		Cancel: key.New("app.cancel", "cancel", "ctrl+c").WithPriority().WithOrder(11).WithWeight(5),
+	}
+}
+
+func defaultPanelKeys() panelKeyMap {
+	return panelKeyMap{
+		Up:           key.New("panel.up", "up", "up", "k").WithHelp("↑").WithGroup("move").WithOrder(-30).WithWeight(3),
+		Down:         key.New("panel.down", "down", "down", "j").WithHelp("↓").WithGroup("move").WithOrder(-30).WithWeight(3),
+		PageUp:       key.New("panel.page-up", "page up", "pgup", "ctrl+u").WithHelp("pgup").WithGroup("page").WithSecondary().WithOrder(-25),
+		PageDown:     key.New("panel.page-down", "page down", "pgdown", "ctrl+d").WithHelp("pgdn").WithGroup("page").WithSecondary().WithOrder(-25),
+		Home:         key.New("panel.home", "top", "home", "g").WithHelp("g").WithGroup("top/bottom").WithSecondary().WithOrder(-24),
+		End:          key.New("panel.end", "bottom", "end", "G").WithHelp("G").WithGroup("top/bottom").WithSecondary().WithOrder(-24),
+		Toggle:       key.New("panel.toggle", "toggle", "space").WithOrder(-10).WithWeight(4),
+		Install:      key.New("panel.install", "install one", "i").WithOrder(2).WithWeight(1),
+		InstallPanel: key.New("panel.install-panel", "install all here", "ctrl+enter").WithSecondary().WithOrder(4).WithWeight(-1),
+	}
+}
+
+func defaultSelectingKeys() selectingKeyMap {
+	return selectingKeyMap{
+		Left:       key.New("select.prev-panel", "prev panel", "left", "h").WithHelp("←").WithGroup("panel").WithOrder(-20).WithWeight(2),
+		Right:      key.New("select.next-panel", "next panel", "right", "l").WithHelp("→").WithGroup("panel").WithOrder(-20).WithWeight(2),
+		Tab:        key.New("select.tab-next", "next panel", "tab").WithSecondary().WithOrder(-19),
+		ShiftTab:   key.New("select.tab-prev", "prev panel", "shift+tab").WithSecondary().WithOrder(-19),
+		Jump:       key.New("select.jump", "jump to panel", "1", "2", "3", "4", "5", "6", "7", "8", "9").WithHelp("1–9").WithSecondary().WithOrder(-18),
+		All:        key.New("select.all-here", "all here", "a").WithGroup("all").WithOrder(-8).WithWeight(1),
+		AllGlobal:  key.New("select.all", "all", "A").WithGroup("all").WithOrder(-8).WithWeight(1),
+		None:       key.New("select.none-here", "none here", "n").WithGroup("none").WithOrder(-7).WithWeight(0),
+		NoneGlobal: key.New("select.none", "none", "N").WithGroup("none").WithOrder(-7).WithWeight(0),
+		Review:     key.New("select.review", "review", "enter").WithOrder(0).WithWeight(5),
+		DryRun:     key.New("select.dry-run", "dry-run", "d").WithOrder(3).WithWeight(0),
+		Rescan:     key.New("select.rescan", "rescan", "ctrl+r").WithOrder(5).WithWeight(-1),
+		Manage:     key.New("select.manage", "manage backends", "m").WithOrder(6).WithWeight(1),
+	}
+}
+
+func defaultModalKeys() modalKeyMap {
+	return modalKeyMap{
+		Apply:  key.New("modal.apply", "apply", "y", "enter").WithHelp("enter/y").WithOrder(0).WithWeight(5),
+		Always: key.New("modal.always", "don't ask again", "a").WithOrder(1).WithWeight(3),
+		Back:   key.New("modal.back", "cancel", "esc", "b", "n").WithHelp("esc").WithOrder(4).WithWeight(4),
+	}
+}
+
+func defaultLogKeys() logKeyMap {
+	return logKeyMap{
+		Up:        key.New("log.up", "scroll up", "up", "k").WithHelp("↑").WithGroup("scroll").WithOrder(-30).WithWeight(2),
+		Down:      key.New("log.down", "scroll down", "down", "j").WithHelp("↓").WithGroup("scroll").WithOrder(-30).WithWeight(2),
+		PageUp:    key.New("log.page-up", "page up", "pgup", "ctrl+u").WithHelp("pgup").WithGroup("page").WithOrder(-20).WithWeight(0),
+		PageDown:  key.New("log.page-down", "page down", "pgdown", "ctrl+d").WithHelp("pgdn").WithGroup("page").WithOrder(-20).WithWeight(0),
+		Home:      key.New("log.home", "top", "home", "g").WithHelp("g").WithGroup("top/bottom").WithOrder(-15).WithWeight(0),
+		End:       key.New("log.end", "bottom", "end", "G").WithHelp("G").WithGroup("top/bottom").WithOrder(-15).WithWeight(0),
+		LogFilter: key.New("log.filter", "filter log", "f").WithOrder(0).WithWeight(2),
+	}
+}
+
+func defaultDoneKeys() doneKeyMap {
+	return doneKeyMap{
+		More:     key.New("done.back", "back to updates", "enter", "r").WithHelp("enter").WithOrder(5).WithWeight(4),
+		QuitDone: key.New("done.quit", "quit", "q", "esc").WithHelp("q").WithOrder(10).WithWeight(5),
+	}
 }
 
 func defaultKeys() keyMap {
 	return keyMap{
-		// Up carries the "move" label for the footer; Down is match-only.
-		Up:   key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/↓", "move")),
-		Down: key.NewBinding(key.WithKeys("down", "j")),
-		// PageUp/Home carry the paired footer label; their partners are
-		// match-only.
-		PageUp:   key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup/pgdn", "page")),
-		PageDown: key.NewBinding(key.WithKeys("pgdown", "ctrl+d")),
-		Home:     key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g/G", "top/bottom")),
-		End:      key.NewBinding(key.WithKeys("end", "G")),
-		Left:     key.NewBinding(key.WithKeys("left", "h")),
-		// Right carries the "panel" label for the footer; Left/Tab/ShiftTab match-only.
-		Right:    key.NewBinding(key.WithKeys("right", "l"), key.WithHelp("←/→/tab", "panel")),
-		Tab:      key.NewBinding(key.WithKeys("tab")),
-		ShiftTab: key.NewBinding(key.WithKeys("shift+tab")),
-		Jump: key.NewBinding(
-			key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9"),
-			key.WithHelp("1–9", "jump"),
-		),
-		Toggle:    key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle")),
-		All:       key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "all here")),
-		AllGlobal: key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "all")),
-		InstallPanel: key.NewBinding(
-			key.WithKeys("ctrl+enter"),
-			key.WithHelp("ctrl+enter", "install all here"),
-		),
-		None:       key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "none here")),
-		NoneGlobal: key.NewBinding(key.WithKeys("N"), key.WithHelp("N", "none")),
-		DryRun:     key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "dry-run")),
-		Install:    key.NewBinding(key.WithKeys("i"), key.WithHelp("i", "install one")),
-		Review:     key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "review")),
-		Apply:      key.NewBinding(key.WithKeys("y", "enter"), key.WithHelp("enter/y", "apply")),
-		Always:     key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "don't ask again")),
-		Back:       key.NewBinding(key.WithKeys("esc", "b", "n"), key.WithHelp("esc", "cancel")),
-		Quit:       key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
-		Cancel:     key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "cancel")),
-		QuitDone:   key.NewBinding(key.WithKeys("q", "esc"), key.WithHelp("q", "quit")),
-		More:       key.NewBinding(key.WithKeys("enter", "r"), key.WithHelp("enter", "back to updates")),
-		Rescan:     key.NewBinding(key.WithKeys("ctrl+r"), key.WithHelp("ctrl+r", "rescan")),
-		LogFilter:  key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "filter log")),
-		Manage:     key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage backends")),
+		appKeyMap:       defaultAppKeys(),
+		panelKeyMap:     defaultPanelKeys(),
+		selectingKeyMap: defaultSelectingKeys(),
+		modalKeyMap:     defaultModalKeys(),
+		Log:             defaultLogKeys(),
+		doneKeyMap:      defaultDoneKeys(),
 	}
 }
 
-// helpGroup is one labeled cluster of bindings in a multi-row footer.
-type helpGroup struct {
-	label    string
-	bindings []key.Binding
-}
-
-// selectingHelp spans three labeled rows so every binding stays visible
-// without overflowing an ~100-col terminal.
-func (k keyMap) selectingHelp() []helpGroup {
-	return []helpGroup{
-		{"Move", []key.Binding{k.Up, k.Right, k.Jump, k.PageUp, k.Home}},
-		{"Select", []key.Binding{k.Toggle, k.All, k.AllGlobal, k.None, k.NoneGlobal}},
-		{"Do", []key.Binding{k.DryRun, k.Install, k.Review, k.InstallPanel, k.Rescan, k.Manage, k.Quit}},
-	}
-}
-
-func (k keyMap) reviewingHelp() []key.Binding {
-	return []key.Binding{k.Apply, k.DryRun, k.Back, k.Quit}
-}
-
-func (k keyMap) confirmInstallHelp() []key.Binding {
-	return []key.Binding{k.Apply, k.DryRun, k.Back, k.Quit}
-}
-
-func (k keyMap) brewAskHelp() []key.Binding {
-	return []key.Binding{k.Apply, k.Always, k.Back, k.Quit}
-}
-
-func (k keyMap) manageHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Toggle, k.Back, k.Quit}
-}
-
-func (k keyMap) applyingHelp() []key.Binding {
-	return []key.Binding{k.Up, k.PageUp, k.Home, k.LogFilter, k.Cancel}
-}
-
-func (k keyMap) doneHelp() []key.Binding {
-	return []key.Binding{k.Up, k.PageUp, k.Home, k.LogFilter, k.More, k.QuitDone}
-}
+// Register each scope independently so key.Map knows every ID without treating
+// keys reused across different screens (e.g. "a" or "enter") as conflicts.
+var (
+	_ = key.Register(defaultAppKeys())
+	_ = key.Register(defaultPanelKeys())
+	_ = key.Register(defaultSelectingKeys())
+	_ = key.Register(defaultModalKeys())
+	_ = key.Register(defaultLogKeys())
+	_ = key.Register(defaultDoneKeys())
+)

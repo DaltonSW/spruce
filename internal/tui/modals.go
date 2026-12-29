@@ -7,6 +7,7 @@ import (
 	"bloomfx.dev/bloom"
 	"bloomfx.dev/bloom/anim"
 	"bloomfx.dev/bloom/fx"
+	"bloomfx.dev/bloom/key"
 	"bloomfx.dev/bloom/on"
 	tea "charm.land/bubbletea/v2"
 )
@@ -162,10 +163,15 @@ func (m *Model) reviewModalLayer() bloom.LayerNode {
 		bloom.Fixed(1, nil),
 		bloom.Auto(actions),
 		bloom.Fixed(1, nil),
-		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.reviewingHelp())).NoWrap()),
+		bloom.Auto(m.modalHelpBar),
 	)
 
-	return m.modalLayer(idModalReview, title, bloom.Column(children...))
+	return m.modalLayer(idModalReview, title, bloom.Column(children...)).Keys(
+		key.Do(m.keys.Apply, func() tea.Cmd { _, cmd := m.beginApply(); return cmd }),
+		key.Do(m.keys.DryRun, func() tea.Cmd { m.dryRun = !m.dryRun; return nil }),
+		key.Do(m.keys.Back, func() tea.Cmd { m.closeActiveModal(); return nil }),
+		key.Do(m.keys.Quit, m.handleQuit),
+	)
 }
 
 // installModalLayer builds the single-package install confirmation modal.
@@ -220,10 +226,15 @@ func (m *Model) installModalLayer() bloom.LayerNode {
 		bloom.Fixed(1, nil),
 		bloom.Auto(actions),
 		bloom.Fixed(1, nil),
-		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.confirmInstallHelp())).NoWrap()),
+		bloom.Auto(m.modalHelpBar),
 	)
 
-	return m.modalLayer(idModalInstall, title, bloom.Column(children...))
+	return m.modalLayer(idModalInstall, title, bloom.Column(children...)).Keys(
+		key.Do(m.keys.Apply, func() tea.Cmd { _, cmd := m.beginApply(); return cmd }),
+		key.Do(m.keys.DryRun, func() tea.Cmd { m.dryRun = !m.dryRun; return nil }),
+		key.Do(m.keys.Back, func() tea.Cmd { m.closeActiveModal(); return nil }),
+		key.Do(m.keys.Quit, m.handleQuit),
+	)
 }
 
 // brewAskModalLayer offers to answer brew's per-install confirmations on the
@@ -254,9 +265,23 @@ func (m *Model) brewAskModalLayer() bloom.LayerNode {
 		bloom.Fixed(1, nil),
 		bloom.Auto(actions),
 		bloom.Fixed(1, nil),
-		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.brewAskHelp())).NoWrap()),
+		bloom.Auto(m.modalHelpBar),
 	)
-	return m.modalLayer(idModalBrewAsk, "Homebrew wants to confirm installs", body)
+	return m.modalLayer(idModalBrewAsk, "Homebrew wants to confirm installs", body).Keys(
+		key.Do(m.keys.Apply, func() tea.Cmd {
+			m.brewSkipAsk = true
+			_, cmd := m.startApply()
+			return cmd
+		}),
+		key.Do(m.keys.Always, func() tea.Cmd {
+			m.brewSkipAsk = true
+			m.cfg.BrewAutoConfirm = true
+			_, cmd := m.startApply()
+			return tea.Batch(cmd, saveConfigCmd(m.cfg))
+		}),
+		key.Do(m.keys.Back, func() tea.Cmd { m.closeActiveModal(); return nil }),
+		key.Do(m.keys.Quit, m.handleQuit),
+	)
 }
 
 // manageBackendsModalLayer lists every detected backend with its ignored state,
@@ -301,8 +326,29 @@ func (m *Model) manageBackendsModalLayer() bloom.LayerNode {
 		bloom.Fixed(1, nil),
 		bloom.Auto(actions),
 		bloom.Fixed(1, nil),
-		bloom.Auto(bloom.Text(helpRow(min(modalNoteWidth, max(m.width-12, 24)), m.keys.manageHelp())).NoWrap()),
+		bloom.Auto(m.modalHelpBar),
 	)
 
-	return m.modalLayer(idModalManage, "Manage backends", bloom.Column(children...))
+	return m.modalLayer(idModalManage, "Manage backends", bloom.Column(children...)).Keys(
+		key.Do(m.keys.Up, func() tea.Cmd {
+			if m.manageCursor > 0 {
+				m.manageCursor--
+			}
+			return nil
+		}),
+		key.Do(m.keys.Down, func() tea.Cmd {
+			if m.manageCursor < len(m.allNames)-1 {
+				m.manageCursor++
+			}
+			return nil
+		}),
+		key.Do(m.keys.Toggle, func() tea.Cmd {
+			if m.manageCursor >= 0 && m.manageCursor < len(m.allNames) {
+				return m.toggleIgnored(m.allNames[m.manageCursor])
+			}
+			return nil
+		}),
+		key.Do(m.keys.Back, func() tea.Cmd { m.closeActiveModal(); return nil }),
+		key.Do(m.keys.Quit, m.handleQuit),
+	)
 }

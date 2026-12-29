@@ -7,93 +7,16 @@ import (
 	"time"
 
 	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/key"
 	"bloomfx.dev/bloom/on"
+	"bloomfx.dev/bloom/style"
 	"bloomfx.dev/petals/media/fig"
-	"charm.land/bubbles/v2/key"
+	"bloomfx.dev/petals/nav"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"go.dalton.dog/spruce/internal/core"
 )
-
-// helpKeycap renders one binding as a bold-accent key plus its dim label
-// ("q quit"), no brackets.
-func helpKeycap(b key.Binding) string {
-	h := b.Help()
-	if h.Key == "" && h.Desc == "" {
-		return ""
-	}
-	cap := helpKeyStyle.Render(h.Key)
-	if h.Desc == "" {
-		return cap
-	}
-	return cap + " " + dimStyle.Render(h.Desc)
-}
-
-// helpRow joins enabled bindings into one footer line, truncated with an
-// ellipsis when wider than width.
-func helpRow(width int, bindings []key.Binding) string {
-	sep := helpStyle.Render(sepTight)
-	sepW := lipgloss.Width(sep)
-	tail := " " + helpStyle.Render("…")
-	tailW := lipgloss.Width(tail)
-
-	var b strings.Builder
-	total := 0
-	for _, bind := range bindings {
-		if !bind.Enabled() {
-			continue
-		}
-		s := helpKeycap(bind)
-		if s == "" {
-			continue
-		}
-		w := lipgloss.Width(s)
-		if total > 0 {
-			s = sep + s
-			w += sepW
-		}
-		if width > 0 && total+w > width {
-			if total+tailW <= width {
-				b.WriteString(tail)
-			}
-			break
-		}
-		total += w
-		b.WriteString(s)
-	}
-	return b.String()
-}
-
-// helpGroups renders one labeled footer row per group, labels padded to a
-// common width so the keycaps align into a column.
-func helpGroups(width int, groups []helpGroup) string {
-	labelW := 0
-	for _, g := range groups {
-		if w := lipgloss.Width(g.label); w > labelW {
-			labelW = w
-		}
-	}
-	var b strings.Builder
-	for i, g := range groups {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		label := helpGroupStyle.Render(padRight(g.label, labelW))
-		if width > 0 {
-			rem := width - labelW - 2
-			if rem <= 0 {
-				b.WriteString(ansi.Truncate(label, width, "…"))
-				continue
-			}
-			b.WriteString(label + "  " + helpRow(rem, g.bindings))
-		} else {
-			b.WriteString(label + "  " + helpRow(0, g.bindings))
-		}
-	}
-	return b.String()
-}
 
 // bannerNode returns the cached responsive FIGlet "spruce" wordmark with
 // Bloom's multi-stop gradient paint and automatic font step-down.
@@ -207,11 +130,16 @@ func (m *Model) layout() bloom.Child {
 		layers = append(layers, m.manageBackendsModalLayer())
 	}
 
-	page := bloom.Overlay(bloom.MinSize(40, 10, base), layers...)
+	var page bloom.Child = bloom.Overlay(bloom.MinSize(40, 10, base), layers...)
 	if m.toasts != nil {
-		return m.toasts.Attach(page)
+		page = m.toasts.Attach(page)
 	}
-	return page
+	if m.helpOverlay != nil {
+		page = m.helpOverlay.Attach(page)
+	}
+	return bloom.Overlay(page).ID(idApp).Keys(
+		key.Do(m.keys.Cancel, m.handleCancel),
+	)
 }
 
 func (m *Model) discoveringScreenNode() bloom.Child {
@@ -219,22 +147,29 @@ func (m *Model) discoveringScreenNode() bloom.Child {
 		bloom.Auto(m.headerNode()),
 		bloom.Fixed(1, nil),
 		bloom.Auto(m.discoverSpin),
+		bloom.Fill(nil),
+		bloom.Fixed(1, m.discoveringStatusBar()),
+		bloom.Fixed(1, m.helpBar),
 	)
 }
 
 func (m *Model) selectingScreenNode() bloom.Child {
 	if len(m.panelSources()) == 0 {
 		msg := "No supported package managers found."
-		bindings := []key.Binding{m.keys.Quit}
+		hs := []key.Handler{key.Do(m.keys.Quit, m.handleQuit)}
 		if len(m.allNames) > 0 {
 			msg = "All detected package managers are ignored."
-			bindings = []key.Binding{m.keys.Manage, m.keys.Quit}
+			hs = []key.Handler{
+				key.Do(m.keys.Manage, func() tea.Cmd { m.openManageBackends(); return nil }),
+				key.Do(m.keys.Quit, m.handleQuit),
+			}
 		}
 		return bloom.Column(
 			bloom.Auto(bloom.Text(msg).Style(dimStyle)),
-			bloom.Fixed(1, nil),
-			bloom.Auto(m.helpRowNode(bindings)),
-		)
+			bloom.Fill(nil),
+			bloom.Fixed(1, m.emptySelectingStatusBar()),
+			bloom.Fixed(1, m.helpBar),
+		).ID(idSelecting).Keys(hs...)
 	}
 
 	ps := m.panels()
@@ -269,59 +204,105 @@ func (m *Model) selectingScreenNode() bloom.Child {
 
 	return bloom.Column(
 		bloom.Fill(grid),
-		bloom.Auto(m.selectingStatusNode()),
-		bloom.Auto(m.helpGroupsNode(m.keys.selectingHelp())),
-	)
+		bloom.Fixed(1, m.selectingStatusBar()),
+		bloom.Fixed(1, m.helpBar),
+	).ID(idSelecting).Keys(m.selectingKeyHandlers()...)
 }
 
-func (m *Model) selectingStatusNode() bloom.Child {
-	parts := []bloom.Child{
-		bloom.Auto(bloom.Text(fmt.Sprintf("%d of %d selected", m.countSelected(), len(m.rows))).Style(dimStyle)),
+func (m *Model) dryRunStatusSegment(clickable bool) nav.Segment {
+	seg := nav.Segment{
+		ID:     idStatusDryRun,
+		Text:   "DRY RUN",
+		Short:  "DRY",
+		Tone:   style.Warning,
+		Badge:  true,
+		Weight: 5,
+		Hidden: !m.dryRun,
+	}
+	if clickable {
+		seg.Tip = "Click or press d to toggle dry-run"
+		seg.OnClick = func() tea.Cmd {
+			m.dryRun = !m.dryRun
+			return m.notifyInfo("Dry-run disabled")
+		}
+	}
+	return seg
+}
+
+func (m *Model) discoveringStatusBar() bloom.Child {
+	return m.statusBar.
+		Left(
+			nav.Segment{Text: "DISCOVERING", Short: "SCAN", Tone: style.Primary, Badge: true, Weight: 3},
+			nav.Segment{Text: "Scanning package managers…", Short: "Scanning…", Weight: 1},
+		).
+		Center().
+		Right(m.dryRunStatusSegment(false))
+}
+
+func (m *Model) emptySelectingStatusBar() bloom.Child {
+	left := nav.Segment{Text: "No backends", Tone: style.Neutral, Weight: 2}
+	if len(m.allNames) > 0 {
+		left = nav.Segment{
+			Text:   fmt.Sprintf("%d package manager%s ignored", len(m.allNames), plural(len(m.allNames))),
+			Short:  fmt.Sprintf("%d ignored", len(m.allNames)),
+			Tone:   style.Warning,
+			Weight: 2,
+		}
+	}
+	return m.statusBar.
+		Left(left).
+		Center().
+		Right(m.dryRunStatusSegment(false))
+}
+
+func (m *Model) selectingStatusBar() bloom.Child {
+	sel := m.countSelected()
+	total := len(m.rows)
+	left := []nav.Segment{
+		{
+			Text:   fmt.Sprintf("%d of %d selected", sel, total),
+			Short:  fmt.Sprintf("%d/%d", sel, total),
+			Weight: 3,
+		},
 	}
 	if b := m.selectedBytes(); b > 0 {
-		parts = append(parts, bloom.Auto(bloom.Text(sep+formatBytes(b)+" to download").Style(dimStyle)))
+		left = append(left, nav.Segment{
+			Text:   formatBytes(b) + " to download",
+			Short:  formatBytes(b),
+			Weight: 1,
+		})
 	}
 	if n := len(m.checking); n > 0 {
 		m.checkingSpin.Label(fmt.Sprintf("checking %d…", n))
-		parts = append(parts,
-			bloom.Auto(bloom.Text(sep).Style(dimStyle)),
-			bloom.Auto(m.checkingSpin),
-		)
+		left = append(left, nav.Segment{
+			Child:  m.checkingSpin,
+			Weight: 2,
+		})
 	}
 	if m.checkWait != "" {
-		parts = append(parts, bloom.Auto(bloom.Text(sep+"wait for "+m.checkWait+" to finish checking").Style(pinStyle)))
+		left = append(left, nav.Segment{
+			Text:     "wait for " + m.checkWait + " to finish checking",
+			Short:    "waiting: " + m.checkWait,
+			Tone:     style.Warning,
+			Weight:   4,
+			MinWidth: 16,
+		})
 	}
-	if m.dryRun {
-		parts = append(parts, bloom.Auto(
-			bloom.Text("  DRY RUN").Style(pinStyle).HoverStyle(helpKeyStyle).
-				Tooltip("Click or press d to toggle dry-run").
-				On(on.Click(func() tea.Cmd {
-					m.dryRun = !m.dryRun
-					return m.notifyInfo("Dry-run disabled")
-				})),
-		))
+
+	var right []nav.Segment
+	if ps := m.panels(); len(ps) > 1 {
+		if src := m.focusedSource(); src != "" {
+			right = append(right, nav.Segment{
+				Text:   fmt.Sprintf("%d/%d %s", m.focus+1, len(ps), src),
+				Short:  fmt.Sprintf("%d/%d", m.focus+1, len(ps)),
+				Weight: 0,
+				Tip:    "Focused panel (←/→ or tab to switch)",
+			})
+		}
 	}
-	return bloom.Row(parts...)
-}
+	right = append(right, m.dryRunStatusSegment(true))
 
-func (m *Model) helpRowNode(bindings []key.Binding) bloom.Child {
-	return bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
-		w := ctx.Width()
-		if w <= 0 {
-			w = m.width
-		}
-		return bloom.Text(helpRow(w, bindings)).NoWrap()
-	})
-}
-
-func (m *Model) helpGroupsNode(groups []helpGroup) bloom.Child {
-	return bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
-		w := ctx.Width()
-		if w <= 0 {
-			w = m.width
-		}
-		return bloom.Text(helpGroups(w, groups)).NoWrap()
-	})
+	return m.statusBar.Left(left...).Center().Right(right...)
 }
 
 // renderCurrentView renders the current layout tree to a string for tests and
@@ -556,6 +537,7 @@ func (m *Model) selectingPanelNode(src string, rs []row, colW, index int, focuse
 	box := bloom.Box(boxStyle, body).
 		ID(panelID(src)).
 		Focusable().
+		Keys(m.panelKeyHandlers()...).
 		Edge(bloom.Top, bloom.Start, panelTitleEdge(index, src, m.sourceIcon(src), color)).
 		On(on.Click(func() tea.Cmd {
 			m.focusSource(src)
@@ -702,14 +684,6 @@ func panelColumns(rs []row, innerW int) (nameW, curW, newW, sizeW int) {
 		}
 	}
 	return nameW, curW, newW, sizeW
-}
-
-// dryRunBadge is a "DRY RUN" tag when simulating.
-func (m *Model) dryRunBadge() string {
-	if !m.dryRun {
-		return ""
-	}
-	return "  " + pinStyle.Render("DRY RUN")
 }
 
 // orderedSources returns backend names in first-appearance order in rows.

@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/key"
 	"bloomfx.dev/bloom/on"
+	"bloomfx.dev/bloom/style"
 	"bloomfx.dev/petals/feedback"
-	"charm.land/bubbles/v2/key"
+	"bloomfx.dev/petals/nav"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -25,9 +27,10 @@ func (m *Model) applyingScreenNode() bloom.Child {
 	if len(srcs) == 0 {
 		return bloom.Column(
 			bloom.Auto(bloom.Text("Nothing to apply.").Style(dimStyle)),
-			bloom.Fixed(1, nil),
-			bloom.Auto(m.helpRowNode([]key.Binding{m.keys.QuitDone})),
-		)
+			bloom.Fill(nil),
+			bloom.Fixed(1, m.applyingStatusBar(nil)),
+			bloom.Fixed(1, m.helpBar),
+		).ID(idApplying).Keys(key.Do(m.keys.QuitDone, m.handleQuit))
 	}
 
 	grid := bloom.LayoutFunc(func(ctx bloom.Context) bloom.Child {
@@ -47,46 +50,90 @@ func (m *Model) applyingScreenNode() bloom.Child {
 		}, applyPanelSlotID)
 	})
 
-	helpBindings := m.keys.applyingHelp()
-	if m.state == stateDone {
-		helpBindings = m.keys.doneHelp()
-	}
-
 	return bloom.Column(
 		bloom.Fill(grid),
-		bloom.Auto(m.applyingStatusNode(srcs)),
-		bloom.Auto(m.helpRowNode(helpBindings)),
-	)
+		bloom.Fixed(1, m.applyingStatusBar(srcs)),
+		bloom.Fixed(1, m.helpBar),
+	).ID(idApplying).Keys(m.applyingKeyHandlers()...)
 }
 
-func (m *Model) applyingStatusNode(srcs []string) bloom.Child {
-	done, total := 0, len(srcs)
+func (m *Model) applyingStatusBar(srcs []string) bloom.Child {
+	done, failed, total := 0, 0, len(srcs)
 	for _, s := range srcs {
-		if st := m.progress[s]; st != nil && (st.finished || st.failed) {
+		st := m.progress[s]
+		if st == nil {
+			continue
+		}
+		if st.finished || st.failed {
 			done++
 		}
+		if st.failed || len(st.failedItems) > 0 {
+			failed++
+		}
 	}
-	var parts []bloom.Child
+
+	var left []nav.Segment
 	switch {
 	case m.cancelling:
-		parts = append(parts,
-			bloom.Auto(m.cancelSpin),
-			bloom.Auto(bloom.Text(sep+"press ctrl+c again to force quit").Style(pinStyle).NoWrap()),
-		)
+		left = []nav.Segment{
+			{Child: m.cancelSpin, Tone: style.Warning, Weight: 4},
+			{
+				Text:   "press ctrl+c again to force quit",
+				Short:  "ctrl+c to force quit",
+				Tone:   style.Warning,
+				Weight: 3,
+			},
+		}
 	case m.state != stateDone:
-		parts = append(parts,
-			bloom.Auto(m.applySpin),
-			bloom.Auto(bloom.Text(fmt.Sprintf("%s%d of %d package managers finished", sep, done, total)).Style(dimStyle).NoWrap()),
-		)
+		left = []nav.Segment{
+			{Child: m.applySpin, Tone: style.Primary, Weight: 4},
+			{
+				Text:   fmt.Sprintf("%d of %d package managers finished", done, total),
+				Short:  fmt.Sprintf("%d/%d done", done, total),
+				Weight: 2,
+			},
+		}
 	default:
-		parts = append(parts,
-			bloom.Auto(bloom.Text(fmt.Sprintf("%d of %d package managers finished", done, total)).Style(dimStyle).NoWrap()),
-		)
+		badgeTone := style.Success
+		if failed > 0 {
+			badgeTone = style.Danger
+		}
+		left = []nav.Segment{
+			{Text: "DONE", Tone: badgeTone, Badge: true, Weight: 4},
+			{
+				Text:   fmt.Sprintf("%d of %d package managers finished", done, total),
+				Short:  fmt.Sprintf("%d/%d done", done, total),
+				Weight: 2,
+			},
+		}
+		if failed > 0 {
+			left = append(left, nav.Segment{
+				Text:   fmt.Sprintf("%d failed", failed),
+				Tone:   style.Danger,
+				Weight: 3,
+			})
+		}
 	}
-	if badge := m.dryRunBadge(); badge != "" {
-		parts = append(parts, bloom.Auto(bloom.Text(badge).NoWrap()))
+
+	var right []nav.Segment
+	if total > 0 {
+		filterText, filterTone := "log: all", style.Neutral
+		if m.logFailuresOnly {
+			filterText, filterTone = "log: failures", style.Warning
+		}
+		right = append(right, nav.Segment{
+			ID:      idStatusLogFilter,
+			Text:    filterText,
+			Short:   "log",
+			Tone:    filterTone,
+			Weight:  1,
+			Tip:     "Click or press f to toggle failures-only filter",
+			OnClick: func() tea.Cmd { m.toggleLogFilter(); return nil },
+		})
 	}
-	return bloom.Row(parts...)
+	right = append(right, m.dryRunStatusSegment(false))
+
+	return m.statusBar.Left(left...).Center().Right(right...)
 }
 
 // appliedSources is the backends in this apply run, in display order.

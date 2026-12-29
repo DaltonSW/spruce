@@ -35,7 +35,7 @@ const (
 // callers outside View (tests, fallback page-step math). Inside View, Bloom's
 // LayoutFunc reads the exact ctx.Height().
 func (m *Model) selectAvailHeight() int {
-	return max(m.height-4, 6)
+	return max(m.height-2, 6)
 }
 
 // panelLayout returns each panel's bordered height, sized to its content. On

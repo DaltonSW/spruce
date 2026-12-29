@@ -12,10 +12,12 @@ import (
 
 	"bloomfx.dev/bloom"
 	"bloomfx.dev/bloom/anim"
+	"bloomfx.dev/bloom/key"
 	"bloomfx.dev/bloom/style"
 	"bloomfx.dev/petals/feedback"
 	"bloomfx.dev/petals/feedback/toast"
-	"charm.land/bubbles/v2/key"
+	"bloomfx.dev/petals/help"
+	"bloomfx.dev/petals/nav"
 	tea "charm.land/bubbletea/v2"
 
 	"go.dalton.dog/spruce/internal/config"
@@ -24,6 +26,9 @@ import (
 
 // Stable bloom node IDs for focus, layout animation, scrollbars, and tests.
 const (
+	idApp         bloom.ID = "app"
+	idSelecting   bloom.ID = "selecting"
+	idApplying    bloom.ID = "applying"
 	idHeader      bloom.ID = "header"
 	idActivityLog bloom.ID = "activity-log"
 
@@ -37,6 +42,9 @@ const (
 	idBtnDryRun bloom.ID = "btn-dry-run"
 	idBtnCancel bloom.ID = "btn-cancel"
 	idBtnClose  bloom.ID = "btn-close"
+
+	idStatusDryRun    bloom.ID = "status-dry-run"
+	idStatusLogFilter bloom.ID = "status-log-filter"
 )
 
 func panelID(src string) bloom.ID          { return bloom.ID("panel/" + src) }
@@ -479,6 +487,13 @@ type Model struct {
 	toasts     *toast.Stack
 	rescanning bool
 
+	// Context-aware footer bars, status bar, and searchable ? keybindings
+	// overlay backed by bloomfx.dev/petals/help and bloomfx.dev/petals/nav.
+	statusBar    *nav.StatusBar
+	helpBar      *help.Bar
+	modalHelpBar *help.Bar
+	helpOverlay  *help.Overlay
+
 	// Flags from the CLI.
 	autoYes          bool // -y
 	autoApplyPending bool // one-shot -y trigger for the initial startup check
@@ -607,9 +622,15 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		StylesFunc(spruceBrailleSpinnerStyles).
 		Metronome(met)
 
+	fk := bloom.DefaultFocusKeyMap()
+	fk.Next = fk.Next.WithSecondary().WithOrder(8)
+	fk.Prev = fk.Prev.WithSecondary().WithOrder(8)
+	fk.Press = fk.Press.WithHelp("enter").WithOrder(-1).WithWeight(3)
+
 	m.ui = bloom.New(
 		bloom.WithTheme(spruceTheme()),
 		bloom.WithFocus(&m.focusMgr),
+		bloom.WithFocusKeys(fk),
 		bloom.WithTooltips(bloom.Tooltips{
 			Delay: 350 * time.Millisecond,
 			Warm:  400 * time.Millisecond,
@@ -620,6 +641,18 @@ func New(ctx context.Context, cancel context.CancelFunc, opts Options) *Model {
 		Margin(1).
 		Focus(&m.focusMgr).
 		Variant(toast.Card)
+	m.statusBar = nav.NewStatusBar().
+		StylesFunc(spruceStatusBarStyles)
+	m.helpBar = help.NewBar(m.ui).
+		StylesFunc(spruceHelpBarStyles).
+		Annotate(m.annotateHint)
+	m.modalHelpBar = help.NewBar(m.ui).
+		StylesFunc(spruceModalHelpBarStyles).
+		Annotate(m.annotateHint)
+	m.helpOverlay = help.NewOverlay(m.ui).
+		StylesFunc(spruceHelpOverlayStyles).
+		Annotate(m.annotateHint).
+		ScopeName(m.helpScopeName)
 	return m
 }
 
@@ -716,7 +749,6 @@ func (m *Model) updateFeedback(msg tea.Msg) tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds := []tea.Cmd{m.limitFrame(msg)}
-	isKey := false
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -731,15 +763,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyPressMsg:
-		isKey = true
-		if m.toasts != nil && (m.toasts.Focused() || (m.toasts.Len() > 0 && msg.String() == "alt+t")) {
-			if cmd, used := m.ui.Key(msg); used {
-				cmds = append(cmds, cmd)
-				break
-			}
+		if m.state == stateSelecting {
+			m.checkWait = ""
 		}
-		_, cmd := m.handleKey(msg)
-		cmds = append(cmds, cmd)
+		if m.ui != nil && m.ui.Frame() == nil {
+			m.renderCurrentView()
+		}
 
 	case bloom.CopyMsg:
 		if len(msg.Text) > 0 {
@@ -818,15 +847,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Drive bloom animations, feedback petals (spinners, progress bars, toasts),
-	// and Root (layout animation, tooltips, hover, mouse handlers). Key presses
-	// are already handled above so Root.Update does not double-process them.
+	// help overlay paste handling, and Root (key routing, layout animation,
+	// tooltips, hover, mouse handlers).
 	cmds = append(cmds, anim.Update(msg, &m.borderLoop))
 	cmds = append(cmds, m.updateFeedback(msg))
-	if !isKey {
+	if m.helpOverlay != nil {
+		if cmd, used := m.helpOverlay.Update(msg, m.ui.Frame()); used {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if m.ui != nil {
 		cmds = append(cmds, m.ui.Update(msg))
 	}
 
-	// Keep m.focus aligned if a mouse click focused a panel via WithFocus.
+	// Keep m.focus aligned if a mouse click or key focused a panel via WithFocus.
 	m.syncFocusFromMgr()
 
 	return m, tea.Batch(cmds...)
@@ -1017,63 +1051,33 @@ func (m *Model) seedApplyProgress() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if key.Matches(msg, m.keys.Cancel) {
-		// If text is selected with the mouse, ctrl+c copies instead of quitting.
-		if m.ui != nil {
-			if cmd := m.ui.CopySelection(); cmd != nil {
-				return m, cmd
-			}
+// handleCancel runs on ctrl+c (Priority). If text is selected, it copies
+// instead of quitting; during an active apply it cancels and waits briefly
+// for cleanup before force-quitting on a second press.
+func (m *Model) handleCancel() tea.Cmd {
+	if m.ui != nil {
+		if cmd := m.ui.CopySelection(); cmd != nil {
+			return cmd
 		}
-		m.cancel()
-		// During an active apply, wait briefly for backends to kill process
-		// groups / cancel D-Bus transactions before exiting. A second Ctrl+C
-		// quits immediately.
-		if m.state == stateApplying && m.applyCh != nil && !m.cancelling {
-			m.cancelling = true
-			var cancelCmd tea.Cmd
-			if m.cancelSpin != nil {
-				cancelCmd = m.cancelSpin.Start()
-			}
-			return m, tea.Batch(
-				cancelCmd,
-				tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} }),
-			)
-		}
-		return m, tea.Quit
 	}
+	m.cancel()
+	if m.state == stateApplying && m.applyCh != nil && !m.cancelling {
+		m.cancelling = true
+		var cancelCmd tea.Cmd
+		if m.cancelSpin != nil {
+			cancelCmd = m.cancelSpin.Start()
+		}
+		return tea.Batch(
+			cancelCmd,
+			tea.Tick(3*time.Second, func(time.Time) tea.Msg { return cancelTimeoutMsg{} }),
+		)
+	}
+	return tea.Quit
+}
 
-	// In modal states, let bloom.Focus handle Tab/Shift+Tab and button Press
-	// (Enter/Space on a focused button) before falling back to modal shortcuts.
-	if m.isModalState() && m.ui != nil && m.ui.Frame() != nil {
-		if cmd, ok := m.focusMgr.HandleKey(msg, m.ui.Frame()); ok {
-			return m, cmd
-		}
-	}
-
-	switch m.state {
-	case stateSelecting:
-		return m.keySelecting(msg)
-	case stateReviewing:
-		return m.keyReviewing(msg)
-	case stateConfirmInstall:
-		return m.keyConfirmInstall(msg)
-	case stateBrewAsk:
-		return m.keyBrewAsk(msg)
-	case stateManageBackends:
-		return m.keyManageBackends(msg)
-	case stateApplying:
-		return m.keyLog(msg)
-	case stateDone:
-		if key.Matches(msg, m.keys.More) {
-			return m.returnToUpdates()
-		}
-		if key.Matches(msg, m.keys.QuitDone) {
-			return m, tea.Quit
-		}
-		return m.keyLog(msg)
-	}
-	return m, nil
+func (m *Model) handleQuit() tea.Cmd {
+	m.cancel()
+	return tea.Quit
 }
 
 func (m *Model) isModalState() bool {
@@ -1091,47 +1095,279 @@ func (m *Model) toggleLogFilter() {
 	m.logPos = bloom.ViewportEnd
 }
 
-// keyLog scrolls the activity log viewport and toggles its filter.
-func (m *Model) keyLog(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if key.Matches(msg, m.keys.LogFilter) {
-		m.toggleLogFilter()
-		return m, nil
-	}
-	var v bloom.ViewportView
-	var ok bool
+// logViewport returns the current Activity Log ViewportView from the last
+// frame, falling back to solving the layout when no frame has been drawn yet.
+func (m *Model) logViewport() (bloom.ViewportView, bool) {
 	if m.ui != nil && m.ui.Frame() != nil {
-		v, ok = m.ui.Frame().Viewport(idActivityLog)
-	}
-	if !ok {
-		// Fallback when no frame has been drawn yet (e.g. unit tests): solve
-		// the current layout to obtain real viewport geometry.
-		w, h := m.width, m.height
-		if w <= 0 {
-			w = 80
+		if v, ok := m.ui.Frame().Viewport(idActivityLog); ok {
+			return v, true
 		}
-		if h <= 0 {
-			h = 24
-		}
-		v, ok = bloom.Solve(w, h, m.layout()).Viewport(idActivityLog)
 	}
+	w, h := m.width, m.height
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+	return bloom.Solve(w, h, m.layout()).Viewport(idActivityLog)
+}
+
+func (m *Model) scrollLog(fn func(bloom.ViewportView) bloom.ViewportPos) tea.Cmd {
+	if v, ok := m.logViewport(); ok {
+		m.logPos = fn(v)
+	}
+	return nil
+}
+
+// panelKeyHandlers returns the Bloom key handlers bound to each focusable
+// backend panel on the Selecting screen.
+func (m *Model) panelKeyHandlers() []key.Handler {
+	return []key.Handler{
+		key.Do(m.keys.Up, func() tea.Cmd { m.moveCursor(-1); return nil }),
+		key.Do(m.keys.Down, func() tea.Cmd { m.moveCursor(1); return nil }),
+		key.Do(m.keys.PageUp, func() tea.Cmd { m.moveCursor(-m.panelPageStep(m.focusedSource())); return nil }),
+		key.Do(m.keys.PageDown, func() tea.Cmd { m.moveCursor(m.panelPageStep(m.focusedSource())); return nil }),
+		key.Do(m.keys.Home, func() tea.Cmd { m.setCursor(m.focusedSource(), 0); return nil }),
+		key.Do(m.keys.End, func() tea.Cmd {
+			src := m.focusedSource()
+			m.setCursor(src, len(m.sourceRows(src))-1)
+			return nil
+		}),
+		key.Do(m.keys.Toggle, func() tea.Cmd { m.toggleCurrent(); return nil }),
+		key.Do(m.keys.Install, m.handleInstallOne),
+		key.Do(m.keys.InstallPanel, m.handleInstallPanel),
+	}
+}
+
+// selectingKeyHandlers returns the Bloom key handlers bound to the Selecting
+// screen container.
+func (m *Model) selectingKeyHandlers() []key.Handler {
+	return []key.Handler{
+		key.Do(m.keys.Left, func() tea.Cmd {
+			if m.focus > 0 {
+				m.setFocus(m.focus - 1)
+			}
+			return nil
+		}),
+		key.Do(m.keys.Right, func() tea.Cmd {
+			if m.focus < len(m.panels())-1 {
+				m.setFocus(m.focus + 1)
+			}
+			return nil
+		}),
+		key.Do(m.keys.Tab, func() tea.Cmd {
+			if n := len(m.panels()); n > 0 {
+				m.setFocus((m.focus + 1) % n)
+			}
+			return nil
+		}),
+		key.Do(m.keys.ShiftTab, func() tea.Cmd {
+			if n := len(m.panels()); n > 0 {
+				m.setFocus((m.focus - 1 + n) % n)
+			}
+			return nil
+		}),
+		key.Show(m.keys.Jump),
+		key.Func(m.handleJump),
+		key.Do(m.keys.All, func() tea.Cmd { m.setAllInSource(m.focusedSource(), true); return nil }),
+		key.Do(m.keys.AllGlobal, func() tea.Cmd { m.setAll(true); return nil }),
+		key.Do(m.keys.None, func() tea.Cmd { m.setAllInSource(m.focusedSource(), false); return nil }),
+		key.Do(m.keys.NoneGlobal, func() tea.Cmd { m.setAll(false); return nil }),
+		key.Do(m.keys.DryRun, m.handleDryRunToggle),
+		key.Do(m.keys.Review, m.handleReview),
+		key.Do(m.keys.Rescan, m.handleRescan),
+		key.Do(m.keys.Manage, func() tea.Cmd { m.openManageBackends(); return nil }),
+		key.Do(m.keys.Quit, m.handleQuit),
+	}
+}
+
+// applyingKeyHandlers returns the Bloom key handlers bound to the Applying and
+// Done screens.
+func (m *Model) applyingKeyHandlers() []key.Handler {
+	hs := []key.Handler{
+		key.Do(m.keys.Log.Up, func() tea.Cmd { return m.scrollLog(func(v bloom.ViewportView) bloom.ViewportPos { return v.Up(1) }) }),
+		key.Do(m.keys.Log.Down, func() tea.Cmd { return m.scrollLog(func(v bloom.ViewportView) bloom.ViewportPos { return v.Down(1) }) }),
+		key.Do(m.keys.Log.PageUp, func() tea.Cmd { return m.scrollLog(func(v bloom.ViewportView) bloom.ViewportPos { return v.PageUp() }) }),
+		key.Do(m.keys.Log.PageDown, func() tea.Cmd {
+			return m.scrollLog(func(v bloom.ViewportView) bloom.ViewportPos { return v.PageDown() })
+		}),
+		key.Do(m.keys.Log.Home, func() tea.Cmd { return m.scrollLog(func(v bloom.ViewportView) bloom.ViewportPos { return v.Top() }) }),
+		key.Do(m.keys.Log.End, func() tea.Cmd {
+			return m.scrollLog(func(bloom.ViewportView) bloom.ViewportPos { return bloom.ViewportEnd })
+		}),
+		key.Do(m.keys.Log.LogFilter, func() tea.Cmd { m.toggleLogFilter(); return nil }),
+	}
+	if m.state == stateDone {
+		hs = append(hs,
+			key.Do(m.keys.More, func() tea.Cmd { _, cmd := m.returnToUpdates(); return cmd }),
+			key.Do(m.keys.QuitDone, m.handleQuit),
+		)
+	}
+	return hs
+}
+
+func (m *Model) handleJump(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	if !m.keys.Jump.Matches(msg) {
+		return nil, false
+	}
+	if d, err := strconv.Atoi(msg.String()); err == nil && d >= 1 && d <= len(m.panels()) {
+		m.setFocus(d - 1)
+	}
+	return nil, true
+}
+
+func (m *Model) handleDryRunToggle() tea.Cmd {
+	m.dryRun = !m.dryRun
+	if m.dryRun {
+		return m.notifyWarning("Dry-run enabled")
+	}
+	return m.notifyInfo("Dry-run disabled")
+}
+
+func (m *Model) handleReview() tea.Cmd {
+	m.checkWait = ""
+	if !m.anySelected() {
+		return nil
+	}
+	sel := m.selectionByBackend()
+	if m.blockOnChecking(sel) {
+		return m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
+	}
+	_, cmd := m.openReview(sel)
+	return cmd
+}
+
+func (m *Model) handleInstallPanel() tea.Cmd {
+	m.checkWait = ""
+	if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
+		return m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
+	}
+	// N, then a, then Enter in one keystroke.
+	m.setAll(false)
+	m.setAllInSource(m.focusedSource(), true)
+	if !m.anySelected() {
+		return nil
+	}
+	_, cmd := m.openReview(m.selectionByBackend())
+	return cmd
+}
+
+func (m *Model) handleInstallOne() tea.Cmd {
+	m.checkWait = ""
+	r, ok := m.currentRow()
 	if !ok {
-		return m, nil
+		return nil
 	}
+	if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
+		return m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
+	}
+	_, cmd := m.openInstallOne(r)
+	return cmd
+}
+
+func (m *Model) handleRescan() tea.Cmd {
+	if len(m.checking) > 0 {
+		return nil
+	}
+	_, cmd := m.restartChecks()
+	return cmd
+}
+
+// annotateHint enriches help.Bar and help.Overlay hints with live app state
+// (availability, reasons, active toggles, and context-specific visibility).
+func (m *Model) annotateHint(h *help.Hint) {
+	switch h.ID {
+	case "app.cancel":
+		if m.ui != nil {
+			if _, ok := m.ui.Selection(); ok {
+				h.Label = "copy"
+				h.Secondary = false
+				return
+			}
+		}
+		switch m.state {
+		case stateApplying:
+			h.Secondary = false
+			if m.cancelling {
+				h.Label = "force quit"
+			} else {
+				h.Label = "cancel"
+			}
+		case stateDiscovering:
+			h.Label = "quit"
+			h.Secondary = false
+		default:
+			h.Label = "quit"
+			h.Secondary = true
+		}
+	case "focus.next", "focus.prev":
+		toastsFocused := m.toasts != nil && m.toasts.Focused()
+		if !m.isModalState() && !toastsFocused {
+			h.Hidden = true
+		}
+	case "select.prev-panel", "select.next-panel", "select.tab-next", "select.tab-prev", "select.jump":
+		if len(m.panels()) <= 1 {
+			h.Hidden = true
+		}
+	case "panel.toggle":
+		if m.state == stateSelecting {
+			if r, ok := m.currentRow(); !ok {
+				h.Status, h.Why = feedback.Unavailable, "no updates in this panel"
+			} else if r.update.Pinned {
+				h.Status, h.Why = feedback.Unavailable, "pinned — press i to install individually"
+			}
+		}
+	case "panel.install":
+		if _, ok := m.currentRow(); !ok {
+			h.Status, h.Why = feedback.Unavailable, "no updates in this panel"
+		}
+	case "select.review":
+		if !m.anySelected() {
+			h.Status, h.Why = feedback.Unavailable, "select at least one package"
+		}
+	case "select.rescan":
+		if len(m.checking) > 0 {
+			h.Status, h.Why = feedback.Unavailable, "checks already in progress"
+		}
+	case "select.dry-run":
+		if m.dryRun {
+			h.Label = "dry-run: on"
+		}
+	case "log.filter":
+		if m.logFailuresOnly {
+			h.Label = "show all logs"
+		}
+	}
+}
+
+// helpScopeName maps Bloom node IDs to clean column titles in help.Overlay.
+func (m *Model) helpScopeName(s bloom.KeyScope) string {
+	id := string(s.ID)
 	switch {
-	case key.Matches(msg, m.keys.Up):
-		m.logPos = v.Up(1)
-	case key.Matches(msg, m.keys.Down):
-		m.logPos = v.Down(1)
-	case key.Matches(msg, m.keys.PageUp):
-		m.logPos = v.PageUp()
-	case key.Matches(msg, m.keys.PageDown):
-		m.logPos = v.PageDown()
-	case key.Matches(msg, m.keys.Home):
-		m.logPos = v.Top()
-	case key.Matches(msg, m.keys.End):
-		m.logPos = bloom.ViewportEnd
+	case strings.HasPrefix(id, "panel/"):
+		return "Panel"
+	case strings.HasPrefix(id, "btn-"):
+		return "Button"
+	case s.ID == idSelecting:
+		return "Updates"
+	case s.ID == idApplying:
+		if m.state == stateDone {
+			return "Done"
+		}
+		return "Activity Log"
+	case s.ID == idModalReview:
+		return "Review"
+	case s.ID == idModalInstall:
+		return "Install"
+	case s.ID == idModalBrewAsk:
+		return "Homebrew"
+	case s.ID == idModalManage:
+		return "Manage Backends"
+	case s.ID == idApp:
+		return "App"
 	}
-	return m, nil
+	return ""
 }
 
 // restartChecks returns from the Done screen to a fresh Selecting list,
@@ -1257,96 +1493,6 @@ func (m *Model) openManageBackends() {
 	// Push scope without focusing the Close button so Space toggles the
 	// highlighted backend row rather than pressing Close.
 	m.pushModalFocus(idModalManage, "")
-}
-
-func (m *Model) keySelecting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	m.checkWait = ""
-	switch {
-	case key.Matches(msg, m.keys.Quit):
-		m.cancel()
-		return m, tea.Quit
-	case key.Matches(msg, m.keys.Rescan):
-		if len(m.checking) == 0 {
-			return m.restartChecks()
-		}
-	case key.Matches(msg, m.keys.Manage):
-		m.openManageBackends()
-	case key.Matches(msg, m.keys.Up):
-		m.moveCursor(-1)
-	case key.Matches(msg, m.keys.Down):
-		m.moveCursor(1)
-	case key.Matches(msg, m.keys.PageUp):
-		m.moveCursor(-m.panelPageStep(m.focusedSource()))
-	case key.Matches(msg, m.keys.PageDown):
-		m.moveCursor(m.panelPageStep(m.focusedSource()))
-	case key.Matches(msg, m.keys.Home):
-		m.setCursor(m.focusedSource(), 0)
-	case key.Matches(msg, m.keys.End):
-		src := m.focusedSource()
-		m.setCursor(src, len(m.sourceRows(src))-1)
-	case key.Matches(msg, m.keys.Left):
-		if m.focus > 0 {
-			m.setFocus(m.focus - 1)
-		}
-	case key.Matches(msg, m.keys.Right):
-		if m.focus < len(m.panels())-1 {
-			m.setFocus(m.focus + 1)
-		}
-	case key.Matches(msg, m.keys.Tab):
-		if n := len(m.panels()); n > 0 {
-			m.setFocus((m.focus + 1) % n)
-		}
-	case key.Matches(msg, m.keys.ShiftTab):
-		if n := len(m.panels()); n > 0 {
-			m.setFocus((m.focus - 1 + n) % n)
-		}
-	case key.Matches(msg, m.keys.Jump):
-		if d, err := strconv.Atoi(msg.String()); err == nil && d >= 1 && d <= len(m.panels()) {
-			m.setFocus(d - 1)
-		}
-	case key.Matches(msg, m.keys.Toggle):
-		m.toggleCurrent()
-	case key.Matches(msg, m.keys.All):
-		m.setAllInSource(m.focusedSource(), true)
-	case key.Matches(msg, m.keys.AllGlobal):
-		m.setAll(true)
-	case key.Matches(msg, m.keys.None):
-		m.setAllInSource(m.focusedSource(), false)
-	case key.Matches(msg, m.keys.NoneGlobal):
-		m.setAll(false)
-	case key.Matches(msg, m.keys.DryRun):
-		m.dryRun = !m.dryRun
-		if m.dryRun {
-			return m, m.notifyWarning("Dry-run enabled")
-		}
-		return m, m.notifyInfo("Dry-run disabled")
-	case key.Matches(msg, m.keys.Review):
-		if m.anySelected() {
-			sel := m.selectionByBackend()
-			if m.blockOnChecking(sel) {
-				return m, m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
-			}
-			return m.openReview(sel)
-		}
-	case key.Matches(msg, m.keys.InstallPanel):
-		if m.blockOnChecking(map[string][]core.Update{m.focusedSource(): nil}) {
-			return m, m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
-		}
-		// N, then a, then Enter in one keystroke.
-		m.setAll(false)
-		m.setAllInSource(m.focusedSource(), true)
-		if m.anySelected() {
-			return m.openReview(m.selectionByBackend())
-		}
-	case key.Matches(msg, m.keys.Install):
-		if r, ok := m.currentRow(); ok {
-			if m.blockOnChecking(map[string][]core.Update{r.source: nil}) {
-				return m, m.notifyWarning("Wait for " + m.checkWait + " to finish checking")
-			}
-			return m.openInstallOne(r)
-		}
-	}
-	return m, nil
 }
 
 // blockOnChecking reports whether any backend in sel is still checking, so a
@@ -1485,84 +1631,6 @@ func (m *Model) focusSource(src string) {
 			return
 		}
 	}
-}
-
-func (m *Model) keyReviewing(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keys.Back):
-		m.closeActiveModal()
-	case key.Matches(msg, m.keys.DryRun):
-		m.dryRun = !m.dryRun
-	case key.Matches(msg, m.keys.Apply):
-		return m.beginApply()
-	case key.Matches(msg, m.keys.Quit):
-		m.cancel()
-		return m, tea.Quit
-	}
-	return m, nil
-}
-
-// keyConfirmInstall handles the single-package confirmation modal.
-func (m *Model) keyConfirmInstall(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keys.Back):
-		m.closeActiveModal()
-	case key.Matches(msg, m.keys.DryRun):
-		m.dryRun = !m.dryRun
-	case key.Matches(msg, m.keys.Apply):
-		// installTarget stays set until startApply clears it: needsBrewAsk
-		// reads it, and Back from stateBrewAsk needs it to re-render this modal.
-		return m.beginApply()
-	case key.Matches(msg, m.keys.Quit):
-		m.cancel()
-		return m, tea.Quit
-	}
-	return m, nil
-}
-
-// keyBrewAsk handles the brew ask-mode consent dialog.
-func (m *Model) keyBrewAsk(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keys.Back):
-		m.closeActiveModal()
-	case key.Matches(msg, m.keys.Always):
-		m.brewSkipAsk = true
-		m.cfg.BrewAutoConfirm = true
-		model, cmd := m.startApply()
-		return model, tea.Batch(cmd, saveConfigCmd(m.cfg))
-	case key.Matches(msg, m.keys.Apply):
-		m.brewSkipAsk = true
-		return m.startApply()
-	case key.Matches(msg, m.keys.Quit):
-		m.cancel()
-		return m, tea.Quit
-	}
-	return m, nil
-}
-
-// keyManageBackends handles the manage-backends screen.
-func (m *Model) keyManageBackends(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keys.Back):
-		m.closeActiveModal()
-	case key.Matches(msg, m.keys.Up):
-		if m.manageCursor > 0 {
-			m.manageCursor--
-		}
-	case key.Matches(msg, m.keys.Down):
-		if m.manageCursor < len(m.allNames)-1 {
-			m.manageCursor++
-		}
-	case key.Matches(msg, m.keys.Toggle):
-		if m.manageCursor >= 0 && m.manageCursor < len(m.allNames) {
-			cmd := m.toggleIgnored(m.allNames[m.manageCursor])
-			return m, cmd
-		}
-	case key.Matches(msg, m.keys.Quit):
-		m.cancel()
-		return m, tea.Quit
-	}
-	return m, nil
 }
 
 // ensureBorderLoop starts the continuous border comet loop when not already running.
