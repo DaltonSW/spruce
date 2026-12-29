@@ -14,9 +14,11 @@ Set Padding 0
 # Build a temporary binary off-camera so the recording shows `spruce --demo`
 # with no `go run` compile delay.
 Hide
-Type `mkdir -p /tmp/spruce-demo-bin && go build -o /tmp/spruce-demo-bin/spruce . && export PATH="/tmp/spruce-demo-bin:$PATH" && clear`
+Type `mkdir -p /tmp/spruce-demo-bin && go build -o /tmp/spruce-demo-bin/spruce .. && export PATH="/tmp/spruce-demo-bin:$PATH"`
 Enter
 Sleep 4s
+Type "clear"
+Enter
 Show
 
 # Launch spruce in demo mode (covers system, brew, flatpak, snap, go, npm, pipx, uv).
